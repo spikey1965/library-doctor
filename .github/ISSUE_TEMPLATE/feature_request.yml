@@ -1,0 +1,16 @@
+name: Idea for Library Doctor
+description: A check, a fix button or a setting you'd like.
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like it to do?
+      description: The problem it would solve in your library, and what you'd expect to see.
+    validations:
+      required: true
+  - type: input
+    id: servers
+    attributes:
+      label: Your setup
+      placeholder: e.g. Jellyfin, Radarr, Sonarr on Unraid

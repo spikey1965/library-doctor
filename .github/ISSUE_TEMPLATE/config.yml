@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help (Discord)
+    url: https://discord.gg/rmuKypgFgB
+    about: Setup questions, what a card means, or show what it found in your library.
+  - name: Install guides, FAQ and live demo
+    url: https://librarydoctor.uk/faq/
+    about: Docker Compose, Unraid, Synology and Windows guides, and answers to common questions.
