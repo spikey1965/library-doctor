@@ -4,17 +4,7 @@
 
 **A nightly health check for Plex, Jellyfin and Emby, with Radarr and Sonarr.** Library Doctor compares what your media server shows with what's really on the disk and what Radarr and Sonarr think they have. Every morning you get one page with everything that needs fixing, and a button to fix most of it.
 
-> **New in 0.4: several media servers at once.** Add a second (or third) Plex, Jellyfin or Emby server and each gets its own cards, scan history, trash and health score, with an **All servers** view side by side ([#5](https://github.com/spikey1965/library-doctor/issues/5)). An Ignore counts on every server. Also new: Library Doctor **learns what you ignore** and offers to hide cards like those, a **phone layout** and home-screen app, a **quality fallback** when Replace finds nothing in your preferred quality, "Turn it off" for indexers that come from Prowlarr, and poster fixes on Jellyfin and Emby. See the [changelog](CHANGELOG.md).
->
-> **New in 0.3.2: the Quick test.** A few seconds a file instead of minutes: it plays short parts at the start, middle and end, so it finds cut-off downloads and files that won't open. New downloads are quick-tested by default, and it can work through the whole library at night (each file once, then only new or changed ones).
->
-> **New in 0.3: music (Lidarr) and the deep check.** Missing albums and tracks, broken or cut-short tracks, mixed-quality albums and the same album twice, on Plex, Jellyfin or Emby. The optional **deep check** plays files all the way through to find damage in the middle (new downloads, a folder on demand, or the whole library a bit each night), and Tdarr's own health-check errors show up too. Also new: "download not needed" for finished downloads Radarr/Sonarr will never import. Plex is the most tested; please report anything that looks wrong.
-
-> **Beta.** Built on the author's own home server and now being tested on others. Please [open an issue](../../issues) if something looks wrong.
-
 **[librarydoctor.uk](https://librarydoctor.uk)** · [Try the live demo](https://librarydoctor.uk/demo/) (made-up library, nothing real is changed) · [How it works](https://mymediabuild.uk/library-doctor-plex-library-health-check/) · 💬 [Discord](https://discord.gg/rmuKypgFgB) · ☕ [Buy me a coffee](https://buymeacoffee.com/bobgreggr)
-
-⭐ Featured under **New Software** in the [selfh.st weekly newsletter](https://selfh.st/weekly/) (20 November 2026). Thanks for stopping by: a star helps others find it.
 
 <p align="center">
   <picture>
@@ -22,6 +12,12 @@
     <img src="assets/screenshot-dark.png" width="880" alt="The Library Doctor main screen with a made-up library: a health score of 99.8%, space saved, jobs left, one tile per check, and the duplicates list showing which copy to keep and why">
   </picture>
 </p>
+
+> **New in 0.4:** several media servers at once ([#5](https://github.com/spikey1965/library-doctor/issues/5)), it learns what you ignore, a phone layout, and more in the [changelog](CHANGELOG.md).
+>
+> **Beta.** Built on the author's own home server and now being tested on others. Please [open an issue](../../issues) if something looks wrong. Plex is the most tested.
+
+⭐ Featured under **New Software** in the [selfh.st weekly newsletter](https://selfh.st/weekly/) (20 November 2026). Thanks for stopping by: a star helps others find it.
 
 <p align="center"><img src="assets/tour.gif" width="880" alt="A quick tour of Library Doctor with a made-up library: the main screen, a damaged film found by File Health, a problem someone reported in Seerr, duplicates with which copy to keep, the naming check with Rename, a stuck download with its reason, and Settings asking before it switches media server"></p>
 
@@ -60,7 +56,32 @@ Library Doctor works with just Plex, Jellyfin or Emby (new in 0.2.2). It then ru
 
 **Step-by-step guides with screenshots:** [Docker Compose](https://mymediabuild.uk/how-to-install-library-doctor-docker-compose/) (any Linux server, TrueNAS, Raspberry Pi) · [Synology](https://mymediabuild.uk/how-to-install-library-doctor-synology/) · [Windows (Docker Desktop)](https://mymediabuild.uk/how-to-install-library-doctor-windows/)
 
-1. Make a folder, save [`compose.yaml`](compose.yaml) in it and change the three lines marked `CHANGE`:
+1. Make a folder, save this in it as `compose.yaml` and change the three lines marked `CHANGE` ([the full file](compose.yaml) also lists the optional settings):
+
+   ```yaml
+   services:
+     library-doctor:
+       image: ghcr.io/spikey1965/library-doctor:latest
+       container_name: library-doctor
+       restart: unless-stopped
+       ports:
+         - "8790:8790"
+       environment:
+         - PUID=1000                   # CHANGE: the user and group that own your media folders
+         - PGID=1000                   #         (find them with: ls -ln /path/to/media)
+         - TZ=Europe/London            # CHANGE: your time zone (the nightly scan runs at 03:00 local time)
+         - LD_SCAN_HOUR=3              # hour of the nightly scan
+         - LD_TRASH_DAYS=7             # how long cleaned-up files stay in the trash before they're deleted
+       volumes:
+         - ./config:/config            # settings, password and the database live here
+         - /path/to/media:/media
+       read_only: true
+       tmpfs:
+         - /tmp
+       security_opt:
+         - no-new-privileges:true
+   ```
+
    - `PUID` and `PGID`: the user and group that own your media (run `ls -ln /path/to/media`; the two numbers after the permissions)
    - `TZ` your time zone
    - `/path/to/media` the folder that holds your films and shows
@@ -102,13 +123,8 @@ Before every scan Library Doctor checks again: if it can't find Plex's or Radarr
 
 ## Roadmap
 
-No dates, just the order things are likely to happen. Ideas and offers to test are welcome in [Issues](https://github.com/spikey1965/library-doctor/issues).
+No dates, just the order things are likely to happen. Ideas and offers to test are welcome in [Issues](https://github.com/spikey1965/library-doctor/issues). What's already been added is in the [changelog](CHANGELOG.md).
 
-- **Done in 0.2:** Jellyfin and Emby support (new: reports welcome), report-only mode without Radarr/Sonarr (0.2.2), Jackett and Seerr (0.2.3).
-- **Done in 0.3:** music libraries with Lidarr, the deep check (with Tdarr health-check errors), "download not needed", and the quick test (0.3.2).
-- **Latest fixes (0.3.1 to 0.3.3):** the quick test (0.3.2); far fewer false "damaged" results on 4K, and a file that ends a minute early (usually just the credits) is only noted, checked against the TMDB/TVDB runtime (0.3.3); Plex on Windows folder mappings and clean-up across several disks or shares (0.3.1).
-- **Done in 0.3.4:** the Unwatched check with Tracearr (so it works on Jellyfin and Emby too); Settings asks before replacing a saved media server; fewer false quick-test cards; Replace blocks the bad release so it isn't fetched again; and a **naming check**. It finds file names that no longer match your Radarr/Sonarr naming format (a title or year that changed, episodes still called "Episode 1", a temporary name Tdarr left behind) and **Rename** asks Radarr/Sonarr to fix them with your own format. When a season's episode names have all moved along by one, it warns that the episodes may be out of order instead of renaming. Out-of-date tags are summed up in one card.
-- **New in 0.4.0:** several media servers at once ([#5](https://github.com/spikey1965/library-doctor/issues/5)), Ignores shared between servers, learns what you ignore, phone layout and home-screen app, quality fallback for Replace, Prowlarr-aware "Turn it off", Jellyfin/Emby poster fixes and properly measured widescreen films.
 - **Coming:** a Library Doctor phone app for Android and iPhone.
 - **Being considered:** Unmanic support (like Tdarr's); a Home Assistant card.
 
@@ -117,7 +133,7 @@ No dates, just the order things are likely to happen. Ideas and offers to test a
 This is a beta, so a few things are worth knowing before you start:
 
 - **The trash is a rename, never a copy.** Clean-up, Replace and Convert to MKV move files into a `.library-doctor-trash` folder on the same disk or share, so nothing is copied. If your films and shows are separate mounts (for example `/mnt/movies:/media/movies` and `/mnt/tv:/media/tv`), each one gets its own trash folder at its top (since 0.3.1), with a `.plexignore` and `.ignore` inside so Plex, Jellyfin and Emby don't pick up the trashed copies. A mount that's read-only can be scanned but not cleaned up.
-- **Jellyfin and Emby are new (0.2).** Every check works on all three servers, but a few fixes only exist in Plex and are hidden on Jellyfin/Emby: Split (films Plex put together), Pick posters (Jellyfin/Emby get Use the show's poster and Copy poster from your main Plex instead), Use Sonarr's titles, Fix Plex's listing, Plex tidy-up and the Plex database backup reminder. Jellyfin and Emby take a minute or two to notice moved files, so the check after a clean-up waits longer there. Emby needs its libraries' metadata downloaders on (the default when you add a library in Emby), or every item shows as not matched.
+- **Jellyfin and Emby.** Every check works on all three servers, but a few fixes only exist in Plex and are hidden on Jellyfin/Emby: Split (films Plex put together), Pick posters (Jellyfin/Emby get Use the show's poster and Copy poster from your main Plex instead), Use Sonarr's titles, Fix Plex's listing, Plex tidy-up and the Plex database backup reminder. Jellyfin and Emby take a minute or two to notice moved files, so the check after a clean-up waits longer there. Emby needs its libraries' metadata downloaders on (the default when you add a library in Emby), or every item shows as not matched.
 - **Tested on TrueNAS, a Debian server, Synology DSM 7.2** (Container Manager) **and Windows 11** (Docker Desktop), the last two in a test setup. Unraid and Raspberry Pi (ARM) haven't been tried by the author yet. If you run one of those, or a real Synology, an issue saying how it went (good or bad) really helps.
 - **Hardlinks.** A file that's also hardlinked elsewhere (typically a torrent that's still seeding) frees no space when it's moved. Library Doctor marks these as Hardlinked, never offers two links to the same file as duplicates, and doesn't count them in the space totals. Replacements made by Radarr itself (Find a smaller copy) can't be checked this way yet.
 - **Deep check is slow on purpose.** It plays every file through, one at a time, at the lowest priority. A 2-hour 1080p film takes a few minutes with a few CPU cores, and 4K HEVC can take as long as the film itself on one core. With `cpus: 1` a whole big library would take months of nights, so give the container more cores if you switch on the nightly check, or just use it for new downloads and on demand. A 4K file needs about 330 MB of free memory to play through; with a lower `mem_limit` those files are skipped (and say so) instead of failing.
