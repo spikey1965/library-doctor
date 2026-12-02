@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (beta)
+
+- **"To look at" counts match.** The scan list and Analysis no longer count cards you've ignored. The newest scan updates as soon as you press Ignore; scans from before this version show how many cards they **found**. The History chart says it includes ignored cards.
+- The Metadata score now says when the file name tags card isn't counted, instead of just "0 cards".
+- **The page opens on a tile with work to do** (missing files first, then damaged files and viruses), not an empty Duplicates tile.
+- **The virus and fake file check counts up** ("3,000 of 14,720") instead of sitting at one point on the progress bar.
+- It only opens videos that are **new or changed** since they were last found clean (size, dates and file number are compared). The first scan after updating still checks them all.
+
 ## 0.4.0 (beta)
 
 This release also includes everything planned for 0.3.5 and 0.3.6.

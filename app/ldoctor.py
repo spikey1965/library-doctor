@@ -34,7 +34,7 @@ import xml.etree.ElementTree as _ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie        # imported by name: this file has its own http() function
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -351,6 +351,9 @@ def init_db():
         for t in ("quick", "deep"):                                     # v0.3.3: where the file really stops (seconds), when it ends early
             if "ends" not in [r[1] for r in c.execute("PRAGMA table_info(%s)" % t)]:
                 c.execute("ALTER TABLE %s ADD COLUMN ends REAL" % t)
+        if "todo" not in [r[1] for r in c.execute("PRAGMA table_info(scans)")]:
+            c.execute("ALTER TABLE scans ADD COLUMN todo INTEGER")     # v0.4.1: cards to look at (ignored ones left out); NULL = older scan
+        c.execute("CREATE TABLE IF NOT EXISTS peeked (path TEXT PRIMARY KEY, sig TEXT)")   # v0.4.1: videos already checked for a fake start
 
 SNOOZE_DAYS = int(os.environ.get("LD_SNOOZE_DAYS", "30"))
 
@@ -360,6 +363,11 @@ def hidden_ids(c):
     now = now_iso()
     return ({r["id"] for r in c.execute("SELECT id FROM ignored")} | {r["id"] for r in c.execute("SELECT id FROM snoozed WHERE until > ?", (now,))}
             | set(learned_hidden(c)) | shared_ignored(c))
+
+def open_count(c):
+    """v0.4.1: cards still to look at, as the main screen counts them: ignored, snoozed and rule-hidden ones left out."""
+    hid = hidden_ids(c)
+    return sum(1 for r in c.execute("SELECT id FROM issues").fetchall() if r["id"] not in hid)
 
 # ---- v0.4.0-pre7: an Ignore counts on every media server -------------------------------------------------------------
 # Card ids differ between servers (they come from each server's own item numbers), so cards are matched by what they're
@@ -1531,6 +1539,13 @@ def scan():
                 if before != len(issues): log("%d card%s already shown for the main server" % (before - len(issues), "" if before - len(issues) == 1 else "s"))
             except Exception as e: log("couldn't compare with the main server: %r" % e)
         finished = now_iso()
+        try:                                          # v0.4.1: the scan being replaced keeps the number you left it at
+            with db() as c:
+                prev = c.execute("SELECT MAX(id) FROM scans WHERE ok=1").fetchone()[0]
+                if prev:
+                    left = open_count(c)
+                    c.execute("UPDATE scans SET todo=? WHERE id=?", (left, prev))
+        except Exception as e: log("scan count not saved: %r" % e)
         with db() as c:
             sid = c.execute("INSERT INTO scans (started, finished, ok, items, files, issues, note) VALUES (?,?,?,?,?,?,?)",
                             (started, finished, 1, n_items, n_files, len(issues), note)).lastrowid
@@ -1545,6 +1560,11 @@ def scan():
                           (it["id"], sid, it["chk"], it["sev"], it["title"], it["library"], json.dumps(it["detail"]),
                            json.dumps(it["links"]), seen.get(it["id"], finished), finished))
         log("scan done: %d items, %d files, %d issues" % (n_items, n_files, len(issues)))
+        try:
+            with db() as c:
+                left = open_count(c)
+                c.execute("UPDATE scans SET todo=? WHERE id=?", (left, sid))
+        except Exception as e: log("scan count not saved: %r" % e)
         try: kv_set("library_stats", {"at": finished, "libs": libstat})
         except Exception as e: log("library stats failed: %r" % e)
         try: score_snapshot()
@@ -3934,13 +3954,15 @@ def _clam_status():
 def magic_kind(p):
     try:
         with open(p, "rb") as h: b = h.read(8)
-    except OSError: return None
+    except OSError: return False                      # v0.4.1: unreadable (falsy, but not remembered as clean)
     if b[:2] == b"MZ": return "a Windows program"
     if b[:4] == b"\x7fELF": return "a Linux program"
     if b[:4] == b"PK\x03\x04": return "a zip archive"
     if b[:4] == b"Rar!": return "a RAR archive"
     if b[:6] == b"7z\xbc\xaf\x27\x1c": return "a 7-Zip archive"
     return None
+
+PEEK_VER = "1"       # raise this when magic_kind learns a new kind of file, so every video is looked at again
 
 def owner_refs(p, movies, series):
     for lst in movies.values():
@@ -3963,36 +3985,61 @@ def virus_scan(sections, movies, series, trashed, started):
         out.append(dict(id=iid("virus", kind, p), chk="virus", sev=sev, title=owner or os.path.basename(p), library=os.path.relpath(p, MEDIA_ROOT).split("/")[0],
                         detail={"kind": kind, "text": text, "note": note, "path": p, "size": os.path.getsize(p), "refs": refs, "fixes": ["remove"]},
                         links=[]))
-    STATE["step"] = "Checking for viruses and fake files"
+    STATE["step"] = "Checking for viruses and fake files: listing your files"
+    todo = []                                        # v0.4.1: list first, so the check can count up
     for root in sorted(roots):
         if os.path.relpath(root, MEDIA_ROOT).split("/")[0] in SKIP_TOP: continue
         for dp, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for n in files:
-                p = os.path.join(dp, n)
-                if p in trashed: continue
-                n_files += 1
-                ext = os.path.splitext(n)[1].lower()
-                try: st = os.stat(p)
-                except OSError: continue
-                if ext in RISKY_EXT:
-                    add("program", p, "bad", "A program or script file (%s) in your media library. Films and shows never need one; fake releases use them to get a program onto your computer." % ext,
-                        "Remove moves it to the trash. Don't open it.")
-                elif ext in ARCHIVE_EXT:
-                    add("archive", p, "att", "A leftover archive (%s, %s) in your media library. Plex can't play it, and archives can hide programs." % (ext, human(st.st_size)),
-                        "Remove moves it to the trash. If it was meant to be unpacked, the download didn't finish properly.")
-                elif ext in VIDEO_EXT:
-                    mk = magic_kind(p)
-                    if mk:
-                        add("fakevideo", p, "bad", "Named like a video, but it's really %s. A fake release." % mk,
-                            "Remove moves it to the trash and tells Radarr/Sonarr so they can fetch a real copy. Don't open it.")
-                if st.st_mtime > cutoff and st.st_size < CLAM_MAX: changed.append(p)
+            todo += [(os.path.join(dp, n), n) for n in files if os.path.join(dp, n) not in trashed]
+    # videos that haven't changed since they were last found clean aren't opened again
+    known, clean = {}, []
+    try:
+        if kv_get("peek_ver") == PEEK_VER:
+            with db() as c: known = {r["path"]: r["sig"] for r in c.execute("SELECT path, sig FROM peeked")}
+    except Exception as e: log("virus check: couldn't read the checked list: %r" % e)
+    n_files, p0 = len(todo), STATE.get("progress") or 0.0
+    for i, (p, n) in enumerate(todo):
+        if i % 25 == 0:
+            STATE.update(step="Checking for viruses and fake files: {:,} of {:,}".format(i, n_files),
+                         progress=p0 + max(0.0, 0.92 - p0) * i / n_files)
+        ext = os.path.splitext(n)[1].lower()
+        try: st = os.stat(p)
+        except OSError: continue
+        if ext in RISKY_EXT:
+            add("program", p, "bad", "A program or script file (%s) in your media library. Films and shows never need one; fake releases use them to get a program onto your computer." % ext,
+                "Remove moves it to the trash. Don't open it.")
+        elif ext in ARCHIVE_EXT:
+            add("archive", p, "att", "A leftover archive (%s, %s) in your media library. Plex can't play it, and archives can hide programs." % (ext, human(st.st_size)),
+                "Remove moves it to the trash. If it was meant to be unpacked, the download didn't finish properly.")
+        elif ext in VIDEO_EXT:
+            sig = "%d:%d:%d:%d" % (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)   # ctime can't be set back by a program
+            if known.get(p) == sig: clean.append((p, sig))
+            else:
+                mk = magic_kind(p)
+                if mk:
+                    add("fakevideo", p, "bad", "Named like a video, but it's really %s. A fake release." % mk,
+                        "Remove moves it to the trash and tells Radarr/Sonarr so they can fetch a real copy. Don't open it.")
+                elif mk is None: clean.append((p, sig))
+        if st.st_mtime > cutoff and st.st_size < CLAM_MAX: changed.append(p)
+    try:
+        rows = []
+        for p, sig in clean:
+            try: p.encode("utf-8"); rows.append((p, sig))
+            except UnicodeError: pass                 # a name that isn't valid text is simply checked every time
+        with db() as c:
+            c.execute("DELETE FROM peeked")
+            c.executemany("INSERT OR REPLACE INTO peeked (path, sig) VALUES (?,?)", rows)
+        kv_set("peek_ver", PEEK_VER)
+    except Exception as e: log("virus check: couldn't remember the checked files: %r" % e)
     # ClamAV on everything new or changed since the last check
     checked, errors, found = 0, 0, []
     status = clam_status()
     if status["ok"]:
         STATE["step"] = "ClamAV: checking %d new files" % len(changed)
-        for p in changed:
+        for i, p in enumerate(changed):
+            STATE.update(step="ClamAV: checking new files: {:,} of {:,}".format(i + 1, len(changed)),
+                         progress=max(STATE.get("progress") or 0.0, 0.92 + 0.02 * i / len(changed)))
             try:
                 r = clamd("SCAN " + to_clam(p))[0]
                 checked += 1
@@ -8414,10 +8461,12 @@ def library_score():
     if not sc: return None
     files, items = max(1, sc["files"] or 0), max(1, sc["items"] or 0)
     hit = {a[0]: [] for a in AREAS}
+    cosmetic = False
     for r in rows:
         if r["id"] in ign: continue
         try: d = json.loads(r["detail"] or "{}")
         except ValueError: d = {}
+        if r["chk"] == "meta" and d.get("kind") == "namingtags": cosmetic = True
         a = area_of(r["chk"], d.get("kind") or "")
         if not a: continue
         hit[a].append({"title": r["title"], "library": r["library"], "chk": r["chk"], "w": _units(r["chk"], d) * SEV_W.get(r["sev"], 0.4), "sev": r["sev"]})
@@ -8434,6 +8483,7 @@ def library_score():
             aff = sum(h["w"] for h in hs)
             score = max(0.0, 100.0 - aff / base * 100.0 * k)
             what = "%s card%s, about %s %s of %s" % (len(hs), "" if len(hs) == 1 else "s", "{:,}".format(round(aff)), "title" + ("" if round(aff) == 1 else "s") if key == "metadata" else "file" + ("" if round(aff) == 1 else "s"), "{:,}".format(base))
+        if key == "metadata" and cosmetic: what += " (the file name tags card doesn't count)"
         top = [{"title": h["title"], "library": h["library"]} for h in sorted(hs, key=lambda h: -h["w"])[:3]]
         out.append({"key": key, "label": label, "weight": weight, "score": round(score, 1), "open": len(hs), "what": what, "top": top})
         overall += weight * score
@@ -8536,7 +8586,8 @@ def trends():
     with db() as c:
         pts = [dict(r) for r in c.execute("SELECT at, overall, areas FROM scores WHERE at >= ? ORDER BY at", ((datetime.now() - timedelta(days=90)).isoformat(timespec="seconds"),))]
         first = c.execute("SELECT MIN(at) FROM scores").fetchone()[0]
-        scans = [dict(r) for r in c.execute("SELECT finished, issues FROM scans WHERE ok=1 ORDER BY id DESC LIMIT 60")]
+        scans = [dict(r) for r in c.execute("SELECT finished, todo FROM scans WHERE ok=1 ORDER BY id DESC LIMIT 60")]
+        left = open_count(c)
     def ago(days):
         cut = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
         old = [p for p in pts if p["at"] <= cut]
@@ -8546,10 +8597,10 @@ def trends():
     h = history(30)
     space30 = (h["space"][-1]["total"] - h["space"][0]["total"]) if h.get("space") else 0
     st = stats()
-    iss = [s["issues"] for s in reversed(scans)]
+    older = [s["todo"] for s in reversed(scans[1:]) if s["todo"] is not None]       # v0.4.1: ignored cards left out
     return {"score": sc, "points": [{"at": p["at"], "overall": p["overall"], "areas": json.loads(p["areas"] or "{}")} for p in pts], "since": first,
             "delta7": None if cur is None or d7 is None else round(cur - d7, 1), "delta30": None if cur is None or d30 is None else round(cur - d30, 1),
-            "issues_first": iss[0] if iss else None, "issues_now": iss[-1] if iss else None, "issues_scans": len(iss),
+            "issues_first": older[0] if older else None, "issues_now": left if scans else None, "issues_scans": len(older) + 1,
             "recovered": {"freed": st.get("freed", 0) if isinstance(st, dict) else 0, "pending": st.get("pending", 0) if isinstance(st, dict) else 0, "last30": space30},
             "recurring": recurring()}
 
@@ -8668,6 +8719,8 @@ def state():
         r["detail"] = json.loads(r["detail"]); r["links"] = live_plex_links(json.loads(r["links"]), "i", r["id"]); r["ignored"] = r["id"] in ign
         if r["id"] in snz: r["snoozed"] = snz[r["id"]]
         if r["id"] in by_rule and r["id"] not in own_ign: r["learned"] = True
+    newest = next((s for s in scans if s["ok"]), None)           # v0.4.1: the newest scan follows your Ignores straight away
+    if newest: newest["todo"] = sum(1 for r in rows if not r["ignored"])
     held = kv_get("trash_held") or {}
     for t in trash:
         t["empties"] = (datetime.fromisoformat(t["moved_at"]) + timedelta(days=TRASH_DAYS)).isoformat(timespec="seconds")
@@ -8791,7 +8844,7 @@ def _server_summary():
         rows = [(r["id"], r["chk"]) for r in c.execute("SELECT id, chk FROM issues")]
     by = {}
     for i, ch in rows:
-        if i in hid or ch == "unwatched": continue
+        if i in hid: continue                       # v0.4.1: same rule as the page (Unwatched lists count until ignored)
         by[ch] = by.get(ch, 0) + 1
     try: score = library_score()
     except Exception: score = None

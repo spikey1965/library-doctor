@@ -691,12 +691,12 @@ button, a.btn, a.b-line, label.b-line { transition:background-color .15s, border
     h.scans.forEach(sc => { const d = sc.t.slice(0, 10), o = byDay[d] || (byDay[d] = { issues: 0, secs: 0, n: 0, last: "" }); o.n++; if (sc.t >= o.last) { o.last = sc.t; o.issues = sc.issues; } o.secs = Math.max(o.secs, sc.secs); });
     const mm = s2 => s2 >= 3600 ? (s2 / 3600).toFixed(1) + " h" : s2 >= 60 ? Math.round(s2 / 60) + " min" : s2 + " s";
     const sp = h.space.map(x => ({ d: x.d, v: x.total / 1073741824, tip: `<b>${esc(fmtD(x.d))}</b>${human(x.total)} saved so far${x.day ? " (+" + human(x.day) + " that day)" : ""}` }));
-    const is = days.map(d => { const o = byDay[d]; return { d, v: o ? o.issues : 0, tip: o ? `<b>${esc(fmtD(d))}</b>${o.issues} to look at after the last scan (${o.n} scan${o.n === 1 ? "" : "s"})` : `<b>${esc(fmtD(d))}</b>No scan` }; });
+    const is = days.map(d => { const o = byDay[d]; return { d, v: o ? o.issues : 0, tip: o ? `<b>${esc(fmtD(d))}</b>${o.issues} found by the last scan, ignored ones included (${o.n} scan${o.n === 1 ? "" : "s"})` : `<b>${esc(fmtD(d))}</b>No scan` }; });
     const du = days.map(d => { const o = byDay[d]; return { d, v: o ? o.secs : 0, tip: o ? `<b>${esc(fmtD(d))}</b>Longest scan: ${mm(o.secs)}` : `<b>${esc(fmtD(d))}</b>No scan` }; });
     const gained = h.space[h.space.length - 1].total - h.space[0].total, nsc = h.scans.length;
     const last = h.scans[h.scans.length - 1];
     el.innerHTML = hchart("Space saved", `<b>${human(gained)}</b> in the last ${h.days} days · ${human(h.space[h.space.length - 1].total)} in total`, sp, "line", v => v >= 1000 ? (v / 1024).toFixed(1) + " TB" : Math.round(v) + " GB") +
-      hchart("Issues found", nsc ? `${last.issues} after the last scan · ${nsc} scan${nsc === 1 ? "" : "s"} in ${h.days} days` : "No scans in this period yet", is, "bar", v => String(Math.round(v))) +
+      hchart("Issues found", nsc ? `${last.issues} found by the last scan, ignored ones included · ${nsc} scan${nsc === 1 ? "" : "s"} in ${h.days} days` : "No scans in this period yet", is, "bar", v => String(Math.round(v))) +
       hchart("Scan time", nsc ? `longest scan each day · last one took ${mm(last.secs)}` : "", du, "bar", v => mm(v));
     HIST.drawn = key;
     el.querySelectorAll(".hit").forEach(r => { r.onmousemove = ev => { htip(ev, r.dataset.tip); if (r.dataset.cx) { const d = r.closest("svg").querySelector("#hdot"); d.setAttribute("cx", r.dataset.cx); d.setAttribute("cy", r.dataset.cy); d.style.display = ""; } };
@@ -891,7 +891,10 @@ button, a.btn, a.b-line, label.b-line { transition:background-color .15s, border
     document.querySelectorAll(".msn").forEach(x => { x.textContent = SN(); });
     const scan = S.scans.find(s => s.ok) || null;
     const open = S.issues.filter(i => !i.ignored), ign = S.issues.length - open.length;
-    if (!filter) filter = open.some(i => i.chk === "missing") ? "missing" : "dupes";
+    if (!filter) {   // v0.4.1: open on what needs fixing (missing, then damaged / virus, then the rest), not on an empty tile
+      const has = k => k.live && k.id !== "unwatched" && !(S.child && (S.main_checks || []).includes(k.id)) && open.some(i => i.chk === k.id);
+      filter = (CHECKS.find(k => k.id === "missing" && has(k)) || CHECKS.find(k => k.sev === "bad" && has(k)) || CHECKS.find(has) || { id: "dupes" }).id;
+    }
     const files = scan ? scan.files : 0, bad = new Set(open.filter(i => !["meta", "subs", "coming", "quality", "unwatched", "queue", "apps"].includes(i.chk) && !["gaps", "mismatch"].includes(i.detail.kind)).flatMap(i => i.detail.versions ? i.detail.versions.filter(v => v.action !== "keep").map(v => v.path) : [i.detail.path]));
     const score = S.score && S.score.overall != null ? S.score.overall : files ? Math.max(0, 100 - bad.size / files * 100) : 0;   // v0.1.9: the area-weighted library score
     $("score").textContent = $("ringN").textContent = scan ? (score >= 99.95 ? "100%" : score.toFixed(1) + "%") : "–";
@@ -932,7 +935,7 @@ button, a.btn, a.b-line, label.b-line { transition:background-color .15s, border
     const libs = [...new Set(S.issues.map(i => i.library))].sort(), cur = $("lib").value;
     $("lib").innerHTML = '<option value="">All libraries</option>' + libs.map(l => `<option ${l === cur ? "selected" : ""}>${esc(l)}</option>`).join("");
     list();
-    $("scans").innerHTML = S.scans.slice(0, 6).map(s => `<div class="sc${s.ok ? "" : " bad"}"><i aria-hidden="true"></i><span><b>${fmt(s.finished)}</b><small>${s.ok ? `${s.items.toLocaleString("en-GB")} items checked` : "Scan failed: " + esc(s.note)}</small></span>${s.ok ? `<em title="Things to look at after this scan">${s.issues} to look at</em>` : ""}</div>`).join("") || '<p class="empty">No scans yet.</p>';
+    $("scans").innerHTML = S.scans.slice(0, 6).map(s => `<div class="sc${s.ok ? "" : " bad"}"><i aria-hidden="true"></i><span><b>${fmt(s.finished)}</b><small>${s.ok ? `${s.items.toLocaleString("en-GB")} items checked` : "Scan failed: " + esc(s.note)}</small></span>${!s.ok ? "" : s.todo != null ? `<em title="Cards to look at after this scan (ignored ones left out)">${s.todo} to look at</em>` : `<em title="Cards this scan found, ignored ones included">${s.issues} found</em>`}</div>`).join("") || '<p class="empty">No scans yet.</p>';
     const DN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], sd = S.scan_days || [0, 1, 2, 3, 4, 5, 6];
     histDraw(); themeBtn();
     diskDraw();
@@ -1401,10 +1404,10 @@ button, a.btn, a.b-line, label.b-line { transition:background-color .15s, border
     const space = (h.space || []).map(s2 => ({ y: s2.total, l: s2.d }));
     const rc = d.recovered || {};
     x += `<h2>Trends</h2><div class="tiles">${[[human(rc.freed || 0), "Space freed for good"], [human(rc.pending || 0), "Waiting in trash / recycle bins"], [human(rc.last30 || 0), "Recovered in 30 days"],
-      [d.issues_now == null ? "–" : fmtN(d.issues_now), "Open problems now" + (d.issues_first != null && d.issues_scans > 1 ? ` (was ${fmtN(d.issues_first)})` : "")]].map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("")}</div>
+      [d.issues_now == null ? "–" : fmtN(d.issues_now), "To look at now" + (d.issues_first != null && d.issues_scans > 1 ? ` (was ${fmtN(d.issues_first)})` : "")]].map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("")}</div>
       <div class="agrid" style="margin-top:12px">
       <div class="apanel">${spark("score", scorePts, p => `${p.l}: ${p.y.toFixed(1)}`, { title: "Library score", sub: "One point after each scan, at least daily.", empty: "The score history starts now: a point is added after every scan.", min: 0, span: 5 })}</div>
-      <div class="apanel">${spark("iss", scans, p => `${p.l}: ${fmtN(p.y)} problem${p.y === 1 ? "" : "s"} found`, { title: "Problems found per scan", sub: "Last 90 days; going down = getting healthier.", empty: "Needs two scans.", min: 0 })}</div>
+      <div class="apanel">${spark("iss", scans, p => `${p.l}: ${fmtN(p.y)} problem${p.y === 1 ? "" : "s"} found`, { title: "Problems found per scan", sub: "Last 90 days, ignored ones included; going down = getting healthier.", empty: "Needs two scans.", min: 0 })}</div>
       <div class="apanel">${spark("space", space, p => `${p.l}: ${human(p.y)} recovered in total`, { title: "Storage recovered", sub: "Running total, last 90 days.", empty: "Nothing recovered yet.", min: 0 })}</div></div>`;
     const R = d.recurring || {}, items = R.items || [];
     x += `<h2>Problems that keep coming back</h2><div class="apanel">${items.length ? `<table class="rtab"><thead><tr><th>Problem</th><th class="hide-s">Type</th><th>Why it's listed</th><th class="n">Times</th><th class="hide-s">Last</th></tr></thead><tbody>
