@@ -2,6 +2,8 @@
 
 # Library Doctor
 
+[![Build image](https://github.com/spikey1965/library-doctor/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/spikey1965/library-doctor/actions/workflows/docker.yml) [![Release](https://img.shields.io/github/v/release/spikey1965/library-doctor?include_prereleases)](https://github.com/spikey1965/library-doctor/releases) [![Docker image](https://img.shields.io/badge/ghcr.io-library--doctor-2496ED?logo=docker&logoColor=white)](https://github.com/spikey1965/library-doctor/pkgs/container/library-doctor) [![Licence: MIT](https://img.shields.io/github/license/spikey1965/library-doctor)](https://github.com/spikey1965/library-doctor/blob/main/LICENSE) [![Stars](https://img.shields.io/github/stars/spikey1965/library-doctor?style=flat)](https://github.com/spikey1965/library-doctor/stargazers) [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/bobgreggr)
+
 **A nightly health check for Plex, Jellyfin and Emby, with Radarr and Sonarr.** Library Doctor compares what your media server shows with what's really on the disk and what Radarr and Sonarr think they have. Every morning you get one page with everything that needs fixing, and a button to fix most of it.
 
 **[librarydoctor.uk](https://librarydoctor.uk)** · [Try the live demo](https://librarydoctor.uk/demo/) (made-up library, nothing real is changed) · [How it works](https://mymediabuild.uk/library-doctor-plex-library-health-check/) · 💬 [Discord](https://discord.gg/rmuKypgFgB) · ☕ [Buy me a coffee](https://buymeacoffee.com/bobgreggr)
