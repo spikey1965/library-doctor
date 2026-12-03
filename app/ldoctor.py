@@ -34,7 +34,7 @@ import xml.etree.ElementTree as _ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie        # imported by name: this file has its own http() function
 
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.4.2"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -1309,6 +1309,9 @@ def scan():
     started = now_iso()
     issues, n_items, n_files = [], 0, 0
     EXT_BY_RK.clear()
+    try:                                                      # v0.4.2: cards open now, to spot ones fixed during the scan
+        with db() as c: open_at_start = {r[0] for r in c.execute("SELECT id FROM issues")}
+    except Exception: open_at_start = set()
     try:
         STATE["step"] = "Checking folders"                   # v0.1.7: scan guard
         try: blockers = folder_blockers(folder_check(force=True))
@@ -1547,9 +1550,14 @@ def scan():
                     c.execute("UPDATE scans SET todo=? WHERE id=?", (left, prev))
         except Exception as e: log("scan count not saved: %r" % e)
         with db() as c:
+            seen = {r["id"]: r["first_seen"] for r in c.execute("SELECT id, first_seen FROM issues")}
+            fixed_now = open_at_start - set(seen)              # v0.4.2: fixed while this scan ran: its results are older than the fix
+            if fixed_now:
+                before = len(issues)
+                issues = [it for it in issues if it["id"] not in fixed_now]
+                if before != len(issues): log("%d card%s fixed during the scan left out (checked again next scan)" % (before - len(issues), "" if before - len(issues) == 1 else "s"))
             sid = c.execute("INSERT INTO scans (started, finished, ok, items, files, issues, note) VALUES (?,?,?,?,?,?,?)",
                             (started, finished, 1, n_items, n_files, len(issues), note)).lastrowid
-            seen = {r["id"]: r["first_seen"] for r in c.execute("SELECT id, first_seen FROM issues")}
             for it in issues:                                  # v0.1.9: a problem that wasn't there last scan (new, or back again)
                 if it["id"] not in seen and it["chk"] not in ("unwatched", "queue"):
                     c.execute("INSERT INTO appearances (issue_id, chk, kind, title, library, at) VALUES (?,?,?,?,?,?)",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 (beta)
+
+- **Fixed: cards fixed during a scan came back.** If you pressed Replace (or any fix) while a scan was running, the scan finished with its older results, put the fixed cards back and counted them under "problems keep coming back". Cards fixed during a scan are now left out; the next scan checks them again.
+
 ## 0.4.1 (beta)
 
 - **"To look at" counts match.** The scan list and Analysis no longer count cards you've ignored. The newest scan updates as soon as you press Ignore; scans from before this version show how many cards they **found**. The History chart says it includes ignored cards.
