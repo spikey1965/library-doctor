@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3 (beta)
+
+- **Get the app.** A new button at the top of the page (a phone icon on phones) shows how to put Library Doctor on your phone or computer, so it opens full screen with its own icon. Chrome, Edge and Android get a real **Install** button; iPhone and iPad get the Share → Add to Home Screen steps; Safari on a Mac, Firefox and plain-http addresses get steps that work there. The button hides once Library Doctor is opened as the app.
+
 ## 0.4.2 (beta)
 
 - **Fixed: cards fixed during a scan came back.** If you pressed Replace (or any fix) while a scan was running, the scan finished with its older results, put the fixed cards back and counted them under "problems keep coming back". Cards fixed during a scan are now left out; the next scan checks them again.

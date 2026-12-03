@@ -123,11 +123,21 @@ Your apps may see the same files at different paths (Plex might say `/data/movie
 
 Before every scan Library Doctor checks again: if it can't find Plex's or Radarr/Sonarr's files at all, the scan stops with a message instead of reporting your whole library as missing.
 
+## Put it on your phone or computer
+
+Library Doctor works as an app: it opens full screen in its own window, with its own icon. Press **Get the app** at the top of the page (the phone icon on a phone) for the steps on your device:
+
+- **iPhone and iPad:** Safari → **Share** → **Add to Home Screen**.
+- **Android:** Chrome menu **⋮** → **Install app** (or **Add to Home screen**).
+- **Computer:** in Chrome or Edge, the **install icon** at the right of the address bar.
+
+Browsers only install apps from an **https://** address (or `localhost`). Opened as plain `http://192.168.x.x:8790`, an iPhone can still add it to the home screen, and Chrome can make a shortcut that opens as a window. For the full app everywhere, put Library Doctor behind a reverse proxy with HTTPS. If you sign in through Authentik or Authelia, sign in once inside the app.
+
 ## Roadmap
 
 No dates, just the order things are likely to happen. Ideas and offers to test are welcome in [Issues](https://github.com/spikey1965/library-doctor/issues). What's already been added is in the [changelog](CHANGELOG.md).
 
-- **Coming:** a Library Doctor phone app for Android and iPhone.
+- **Coming:** a Library Doctor app in the App Store and Google Play. Until then, [put it on your phone](#put-it-on-your-phone-or-computer) from the browser.
 - **Being considered:** Unmanic support (like Tdarr's); a Home Assistant card.
 
 ## Known limitations
