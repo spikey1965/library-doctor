@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5 (beta)
+
+- **Clean-ups don't leave empty folders.** When a clean-up moves the last file out of a film or season folder, that empty folder is removed too (Put Back makes it again). Library top folders, Radarr/Sonarr root folders and mount points are never removed, and nothing is removed if the folder still holds anything.
+- **Logs name your media server.** With Jellyfin or Emby, log lines such as "Jellyfin checked: 1 version left" no longer say "Plex".
+
 ## 0.4.4 (beta)
 
 - **Phones with several media servers:** the top bar had no room for the name next to the server picker, so it was cut off ("Library Do…"). It now shows just the Library Doctor icon there.

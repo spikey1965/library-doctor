@@ -34,7 +34,7 @@ import xml.etree.ElementTree as _ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie        # imported by name: this file has its own http() function
 
-APP_VERSION = "0.4.4"
+APP_VERSION = "0.4.5"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -197,6 +197,35 @@ def move_file(src, dst):
             raise OSError(e.errno, "%s is on a different disk or dataset from %s, so it can't be moved instantly. Nothing was moved."
                           % (src, os.path.dirname(dst) or dst)) from None
         raise
+
+def _protected_dirs():
+    """v0.4.5: folders a clean-up must never remove even when empty: library tops (media server) and arr root folders."""
+    out = {MEDIA_ROOT}
+    try:
+        for sec in plex("/library/sections").get("Directory", []):
+            out |= {os.path.realpath(l["path"].rstrip("/")) for l in sec.get("Location", []) if l.get("path")}
+    except Exception: return None                              # can't tell which folders are library tops: remove nothing
+    for a in S.get("arrs") or []:
+        if not (a.get("url") and a.get("key")): continue
+        try: out |= {os.path.realpath(r["path"].rstrip("/")) for r in arr(a, "/rootfolder") if r.get("path")}
+        except Exception: return None
+    return out
+
+def drop_empty_folders(folders):
+    """v0.4.5: after a clean-up moves the last file out of a film or season folder, remove that now-empty folder
+    (Put Back makes it again). Only truly empty folders inside the media folder; never a library top, an arr root
+    folder, a mount's top or the trash. Returns the folders removed."""
+    prot = _protected_dirs()
+    if prot is None: return []
+    gone = []
+    for f in sorted(set(folders), key=len, reverse=True):
+        try:
+            rp = os.path.realpath(f)
+            if not rp.startswith(MEDIA_ROOT + os.sep) or rp in prot or is_trash_path(rp): continue
+            if rp in _media_mounts() or os.path.ismount(rp) or os.listdir(rp): continue
+            os.rmdir(rp); gone.append(f)
+        except OSError: continue
+    return gone
 
 def _media_mounts():
     """Mount points at or under MEDIA_ROOT, from /proc/self/mountinfo (longest first). Cached for 60 s."""
@@ -855,7 +884,7 @@ def plex_refresh_folder(section, folder):
         ms_request("GET", "/library/sections/%s/refresh" % section, {"path": to_app(folder, S["plex"])}, timeout=30, raw=True)
         return True
     except Exception as e:
-        log("plex refresh failed: %r" % e); return False
+        log("%s refresh failed: %r" % (ms_name(), e)); return False
 
 _EDITION_RE = re.compile(r"\{edition-([^}]+)\}", re.I)
 
@@ -1635,7 +1664,7 @@ def verify(done_id, rks, removed, kept):
             status, note = "warn", "Couldn't check Plex: %s" % e
     with db() as c:
         c.execute("UPDATE done SET status=?, note=?, checked_at=? WHERE id=?", (status, note, now_iso(), done_id))
-    log("verify %s: %s" % (done_id, note))
+    log("verify %s: %s" % (done_id, ms_words(note)))
 
 def plex_put(path):
     ms_request("PUT", path, timeout=30, raw=True)
@@ -1678,7 +1707,7 @@ def _dance(done_id, issue_id, item_title, src, tmp, sec, ep_title):
         with db() as c:
             c.execute("UPDATE done SET status='warn', note=?, checked_at=? WHERE id=?",
                       ("Something went wrong (%s). %s" % (e, "The file is back in place." if back else "The file is in the Trash: use Put Back."), now_iso(), done_id))
-        log("plex fix failed: %r" % e)
+        log("%s fix failed: %r" % (ms_name(), e))
     finally:
         tidy_trash()
 
@@ -1788,7 +1817,8 @@ def cleanup(issue_id, keep_idx=None):
                 problems.append("%s: %s" % (os.path.basename(src), e))
         if moved:
             folders = sorted({os.path.dirname(s) for s, _ in moved})
-            for f in folders: plex_refresh_folder(d.get("section"), f)
+            emptied = drop_empty_folders(folders)               # v0.4.5: don't leave an empty film folder behind
+            for f in folders: plex_refresh_folder(d.get("section"), os.path.dirname(f) if f in emptied else f)
             rescanned = arr_rescan(d.get("refs"))
             links = json.loads(row["links"] or "[]")
             rks = [m.group(1) for l in links for m in [_RK_RE.search(l.get("url", ""))] if m]
@@ -2547,7 +2577,7 @@ def _meta_fix(done_id, issue_id, title, d, how):
             if not hit:
                 raise RuntimeError("Plex no longer has this item (it may have merged it with another copy). Scan again to bring the list up to date.")
             new = str(hit.get("grandparentRatingKey") or hit["ratingKey"]) if hit.get("type") == "episode" else str(hit["ratingKey"])
-            log("metafix %s: Plex item %s is now %s" % (issue_id, d["rk"], new))
+            log("metafix %s: %s item %s is now %s" % (issue_id, ms_name(), d["rk"], new))
             d = dict(d, rk=new)
             with db() as c:
                 r = c.execute("SELECT links FROM issues WHERE id=?", (issue_id,)).fetchone()
@@ -3871,7 +3901,7 @@ def subs_fix(issue_id, how):
                 else: note, status = "Moved to the trash.", "ok"
                 event("subtitles", "%s: moved the %s subtitle to the trash." % (row["title"], "advert-only" if d["kind"] == "advert" else "stray"))
             try: plex_refresh_path(src)
-            except Exception as e: log("plex refresh failed: %r" % e)
+            except Exception as e: log("%s refresh failed: %r" % (ms_name(), e))
         with db() as c:
             done_id = c.execute("INSERT INTO done (issue_id, title, library, kept, moved, trash_ids, links, at, status, note, chk) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                 (issue_id, row["title"], row["library"], "", json.dumps(moved), json.dumps(tids), row["links"], now_iso(), status, note, "subs")).lastrowid
