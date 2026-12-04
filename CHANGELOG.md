@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4 (beta)
+
+- **Phones with several media servers:** the top bar had no room for the name next to the server picker, so it was cut off ("Library Do…"). It now shows just the Library Doctor icon there.
+
 ## 0.4.3 (beta)
 
 - **Get the app.** A new button at the top of the page (a phone icon on phones) shows how to put Library Doctor on your phone or computer, so it opens full screen with its own icon. Chrome, Edge and Android get a real **Install** button; iPhone and iPad get the Share → Add to Home Screen steps; Safari on a Mac, Firefox and plain-http addresses get steps that work there. The button hides once Library Doctor is opened as the app.

@@ -453,6 +453,9 @@ button, a.btn, a.b-line, label.b-line { transition:background-color .15s, border
 #appDlg .acts { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
 #appDlg .note { font-size:13px; opacity:.8; }
 @media (max-width:720px) { .nav .getapp { min-width:44px; min-height:44px; justify-content:center; } .nav .getapp span { display:none; } }
+/* 0.4.4: a phone with the server picker has no room for the name: show the icon only (the name is still read out) */
+@media (max-width:600px) { .nav:has(#srvSel:not([hidden])) .logo { font-size:0; gap:0; flex:none; } .nav .srvsel { min-width:0; } }
+@media (max-width:380px) { .nav .srvsel { max-width:120px; } }
 </style>
 </head>
 <body>
