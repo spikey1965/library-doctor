@@ -195,7 +195,7 @@ docker compose pull && docker compose up -d
 
 ## Thank you
 
-Library Doctor talks to Plex, Radarr, Sonarr, Bazarr, Tautulli, Tracearr, Tdarr, ClamAV, Gotify, Discord, Telegram and ntfy, and uses ffmpeg. It isn't connected to any of those projects.
+Library Doctor talks to Plex, Jellyfin, Emby, Radarr, Sonarr, Lidarr, Bazarr, Prowlarr, Jackett, FlareSolverr, Seerr (and Overseerr and Jellyseerr), Tautulli, Tracearr, Tdarr, ClamAV, qBittorrent, SABnzbd, NZBGet, Transmission, Gotify, Discord, Telegram, ntfy and Pushover, and uses ffmpeg. It isn't connected to any of those projects.
 
 The app logos in Settings come from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) (Apache-2.0). Each logo is a trademark of its owner.
 
