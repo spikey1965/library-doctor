@@ -1,6 +1,7 @@
 # Tests
 
 Run these inside a throwaway Library Doctor container. Never run them against your real one.
+Set `-e TP=<port>` on every `docker exec` to the throwaway container's port: with host networking, port 8790 may be your real Library Doctor.
 
 - `test_security.py`: web addresses only (file://, ftp://, data: refused) and Settings address checks.
   `docker cp tests/test_security.py ld:/tmp/t.py && docker exec -e LD_CONFIG=/tmp/cfgt -e TP=8790 ld sh -c "mkdir -p /tmp/cfgt; python3 /tmp/t.py"`
@@ -13,3 +14,5 @@ Run these inside a throwaway Library Doctor container. Never run them against yo
   `docker cp tests/test_pre5.py ld:/tmp/t.py && docker exec -e LD_CONFIG=/tmp/p5cfg ld python3 /tmp/t.py`
 - `test_loopback_alert.py`: a refused request from the server itself (127.0.0.1) shows no page warning; one through a proxy still does.
   Start with `-e LD_AUTH=off -e LD_ALLOWED_HOSTS=ld.test`, then `docker cp tests/test_loopback_alert.py ld:/tmp/t.py && docker exec ld python3 /tmp/t.py`
+- `test_ffmpeg9.py`: ffmpeg 9's "Discarding stream metadata" notice isn't counted as damage (real errors still are), and the one-time 0.4.7 recheck forgets only the results it spoiled.
+  `docker exec -i -e LD_CONFIG=/tmp/cfg9 ld sh -c "mkdir -p /tmp/cfg9; python3 -" < tests/test_ffmpeg9.py`

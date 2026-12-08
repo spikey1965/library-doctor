@@ -1,6 +1,7 @@
 # Run inside a fresh Library Doctor container: mode A = login on (pass the setup code), mode B = LD_AUTH=off. See tests/README.
 import json, urllib.request, sys
-B = "http://127.0.0.1:8790"
+import os
+B = "http://127.0.0.1:%s" % os.environ.get("TP", "8790")   # TP: the throwaway container's port
 def post(path, body, host=None):
     h = {"Content-Type": "application/json", "X-LD": "1"}
     if host: h["Host"] = host

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.7 (beta)
+
+- **Fixed: good MKV files reported as damaged.** The 0.4.6 image picked up a newer ffmpeg (9.1) that prints a harmless notice ("Discarding stream metadata …") for most MKV files, and the quick test and deep check counted those notices as errors. So new File Health cards could say a good file was **damaged** or had **some errors**. Library Doctor now ignores that notice, and the first time 0.4.7 starts it forgets every result the notice spoiled and tests those files again. If you pressed Replace on one of those cards, Put back in the Trash still works until the trash empties.
+- **The image is built on a fixed base again** (Python 3.12 on Alpine 3.24, the same ffmpeg 8.1 as 0.4.5), pinned so it can't change between testing and release. The Alpine security updates from 0.4.6 are still applied.
+
 ## 0.4.6 (beta)
 
 - **Security checks on every build.** GitHub now runs CodeQL, Bandit and Trivy each time Library Doctor is built, plus Gitleaks, which checks every commit for leaked keys, tokens and passwords (none found). A build stops if Gitleaks finds one. Each build's page on the Actions tab shows what they found. See [SECURITY.md](SECURITY.md) for how to report a problem.

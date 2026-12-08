@@ -1,8 +1,10 @@
 # Library Doctor: one small container. Python standard library only, plus
 #   ffmpeg/ffprobe  - file health checks and Convert to MKV
-FROM python:3.12-alpine
+# v0.4.7: pinned. A floating python:3.12-alpine moved to Alpine 3.25 (ffmpeg 9) between testing and the 0.4.6 build.
+# Moving to a new Alpine/ffmpeg is now a deliberate change: update this line, then re-test the file health checks.
+FROM python:3.12-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 
-# apk upgrade: pick up Alpine security fixes released since the python base image was built
+# apk upgrade: pick up Alpine security fixes released since the python base image was built (stays on Alpine 3.24)
 RUN apk upgrade --no-cache && apk add --no-cache ffmpeg tzdata su-exec openssl
 
 COPY app/ /app/

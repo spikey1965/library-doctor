@@ -1,7 +1,8 @@
 # Run inside a throwaway container started with -e LD_AUTH=off -e LD_ALLOWED_HOSTS=ld.test. See tests/README.
 # A refused host name from 127.0.0.1 is refused and logged but sets no page warning; through a proxy (X-Forwarded-For) it still warns.
 import urllib.request, json
-B = "http://127.0.0.1:8790"
+import os
+B = "http://127.0.0.1:%s" % os.environ.get("TP", "8790")   # TP: the throwaway container's port
 def get(p, h):
     try: return urllib.request.urlopen(urllib.request.Request(B + p, headers=h), timeout=10).status
     except urllib.error.HTTPError as e: return e.code

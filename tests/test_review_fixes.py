@@ -61,7 +61,7 @@ chk("saved token NOT sent to a new address", not L._with_secrets("gotify", {"url
 chk("saved arr key NOT sent to a new address", not L._with_secrets("arrs", {"_i": 0, "name": "Radarr", "kind": "radarr", "url": "http://evil:7878"}).get("key"))
 # finding 11 (against the running server)
 def raw(req):
-    s = socket.create_connection(("127.0.0.1", 8790), timeout=10); s.sendall(req.encode()); r = s.recv(200).decode(errors="replace"); s.close(); return r
+    s = socket.create_connection(("127.0.0.1", int(os.environ.get("TP", "8790"))), timeout=10); s.sendall(req.encode()); r = s.recv(200).decode(errors="replace"); s.close(); return r
 chk("negative Content-Length -> 400", " 400 " in raw("POST /api/login HTTP/1.1\r\nHost: localhost\r\nX-LD: 1\r\nContent-Length: -1\r\n\r\n").split("\r\n")[0] + " ")
 chk("JSON list body -> 400", " 400 " in raw('POST /api/login HTTP/1.1\r\nHost: localhost\r\nX-LD: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]').split("\r\n")[0] + " ")
 print("ALL PASS" if ok else "SOME FAILED")

@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.6"
+APP_VERSION = "0.4.7"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -397,6 +397,16 @@ def init_db():
         if "todo" not in [r[1] for r in c.execute("PRAGMA table_info(scans)")]:
             c.execute("ALTER TABLE scans ADD COLUMN todo INTEGER")     # v0.4.1: cards to look at (ignored ones left out); NULL = older scan
         c.execute("CREATE TABLE IF NOT EXISTS peeked (path TEXT PRIMARY KEY, sig TEXT)")   # v0.4.1: videos already checked for a fake start
+        # v0.4.7: the 0.4.6 image shipped ffmpeg 9, whose "Discarding stream metadata ..." notices were counted as errors, so
+        # good MKVs came out "damaged" or "some errors". Once: forget those results and test the files again.
+        if not c.execute("SELECT 1 FROM kv WHERE k='fix047_ffmpeg9'").fetchone():
+            redo = 0
+            for t in ("quick", "deep"):
+                for r in c.execute("SELECT path FROM %s WHERE status IN ('bad', 'minor') AND first LIKE '%%Discarding stream metadata%%'" % t).fetchall():
+                    c.execute("DELETE FROM %s WHERE path=?" % t, (r[0],))
+                    c.execute("INSERT OR IGNORE INTO %s_queue (path, at, why) VALUES (?,?,?)" % t, (r[0], now_iso(), "recheck")); redo += 1
+            c.execute("INSERT OR REPLACE INTO kv VALUES ('fix047_ffmpeg9', ?)", (json.dumps({"at": now_iso(), "rechecks": redo}),))
+            if redo: log("0.4.7: %d file check%s spoiled by the ffmpeg 9 notices will run again" % (redo, "" if redo == 1 else "s"))
 
 SNOOZE_DAYS = int(os.environ.get("LD_SNOOZE_DAYS", "30"))
 
@@ -4245,6 +4255,7 @@ DEEP_HARMLESS = re.compile(r"timescale not set|UDTA parsing failed|Guessed Chann
                            r"Starting new cluster due to timestamp|unknown tag|unsupported|Ignoring|"
                            r"not enough frames to estimate rate|increasing the value for the 'analyzeduration'|consider increasing probesize|"
                            r"No filtered frames for output stream|Output file is empty, nothing was encoded|"
+                           r"Discarding stream metadata|"   # v0.4.7: ffmpeg 9 notice on most MKVs (statistics tags), not damage
                            r"Dolby Vision RPU", re.I)      # v0.3.4: "Multiple Dolby Vision RPUs found in one AU" is a notice, not damage
 DEEP = {"cur": None, "pct": 0.0, "started": None, "cancel": False, "paused": "", "list": None, "list_day": None,
         "found_new": False, "crawl_done": 0, "skip_night": None, "mode": "deep", "qlist": None, "qlist_day": None, "qdone": 0}
