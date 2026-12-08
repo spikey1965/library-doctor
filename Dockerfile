@@ -2,7 +2,8 @@
 #   ffmpeg/ffprobe  - file health checks and Convert to MKV
 FROM python:3.12-alpine
 
-RUN apk add --no-cache ffmpeg tzdata su-exec openssl
+# apk upgrade: pick up Alpine security fixes released since the python base image was built
+RUN apk upgrade --no-cache && apk add --no-cache ffmpeg tzdata su-exec openssl
 
 COPY app/ /app/
 # readable by whatever user the container runs as (compose "user:"), writable by nobody

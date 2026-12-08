@@ -31,6 +31,7 @@ button:disabled { opacity:.6; cursor:default; }
   <input type="text" name="username" value="library-doctor" autocomplete="username" hidden>
   <label id="l1">Password<input type="password" id="pw" autocomplete="current-password" required></label>
   <label id="l2" hidden>Type it again<input type="password" id="pw2" autocomplete="new-password"></label>
+  <label id="l0" hidden>Setup code<input type="text" id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" maxlength="12"></label>
   <div class="msg" id="msg" role="alert" hidden></div>
   <button id="go">Log in</button>
 </form>
@@ -66,14 +67,16 @@ ldEyes(document);
   if (setup) {
     $("h").textContent = "Create a password"; $("sub").textContent = "This protects Library Doctor, because it can move files. Use at least 10 characters.";
     $("pw").autocomplete = "new-password"; $("l2").hidden = false; $("pw2").required = true; $("go").textContent = "Create password";
+    $("sub").textContent += " You'll need the setup code from the container log (or /config/setup-code.txt).";
+    $("l0").hidden = false; $("code").required = true; $("f").insertBefore($("l0"), $("l1"));
   }
-  $("pw").focus();
+  (setup ? $("code") : $("pw")).focus();
   $("f").onsubmit = async ev => {
     ev.preventDefault(); const m = $("msg"); m.hidden = true;
     if (setup && $("pw").value !== $("pw2").value) { m.textContent = "The two passwords don't match."; m.hidden = false; return; }
     $("go").disabled = true;
     try {
-      const r = await fetch(setup ? "/api/auth/setup" : "/api/login", { method: "POST", headers: { "Content-Type": "application/json", "X-LD": "1" }, body: JSON.stringify({ password: $("pw").value }) });
+      const r = await fetch(setup ? "/api/auth/setup" : "/api/login", { method: "POST", headers: { "Content-Type": "application/json", "X-LD": "1" }, body: JSON.stringify(setup ? { password: $("pw").value, code: $("code").value } : { password: $("pw").value }) });
       const j = await r.json();
       if (j.ok) { location.replace(/^#[a-z-]{1,30}$/.test(location.hash) ? "/?in=1" + location.hash : "/");   /* ?in=1: the login page lives at / too, so a new # alone would not reload */ return; }
       m.textContent = j.msg || "That didn't work."; m.hidden = false;

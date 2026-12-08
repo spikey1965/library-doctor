@@ -34,7 +34,17 @@ import xml.etree.ElementTree as _ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie        # imported by name: this file has its own http() function
 
-APP_VERSION = "0.4.5"
+class _WebOnly(urllib.request.BaseHandler):
+    """v0.4.6: Library Doctor only ever talks to web addresses. Refuse file://, ftp:// and data: so a bad
+    address in the settings can't read files inside the container."""
+    handler_order = 100                           # runs before urllib's own file/ftp/data handlers
+    def _refuse(self, req): raise urllib.error.URLError("only http:// and https:// addresses are allowed")
+    file_open = ftp_open = data_open = _refuse
+_build_opener = urllib.request.build_opener
+urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
+urllib.request.install_opener(urllib.request.build_opener())
+
+APP_VERSION = "0.4.6"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -336,6 +346,10 @@ def db():
 
 def init_db():
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    try:                                                        # v0.4.6: sessions/devices/settings history: owner-only
+        open(DB_PATH, "a").close()
+        if not acl_protected(DB_PATH): os.chmod(DB_PATH, 0o600)
+    except OSError: pass
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS ms_ids (rk INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT UNIQUE);
@@ -411,7 +425,19 @@ def card_keys(chk, detail):
             out.add("%s|%s|a|%s|%s|%s" % (chk, kind, r.get("arr"), r.get("kind") or "", r.get("id")))
     return out
 
-_SHARED = {"at": 0, "keys": set()}
+_SHARED = {"at": 0, "keys": set(), "last": {}}
+
+def ro_rows(path, sql, args=(), tries=3, timeout=15):
+    """v0.4.6: rows from another Library Doctor database, read-only. While another server's scan is writing, SQLite
+    answers 'database is locked'; wait and try again instead of giving up on the first try."""
+    for n in range(tries):
+        try:
+            oc = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=timeout)
+            try: return oc.execute(sql, args).fetchall()
+            finally: oc.close()
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower() or n == tries - 1: raise
+            time.sleep(2 * (n + 1))
 
 def _other_dbs():
     root = os.path.dirname(PRIMARY_DB) if IS_CHILD and PRIMARY_DB else CONFIG_DIR
@@ -427,13 +453,17 @@ def _shared_keys():
     keys, now = set(), now_iso()
     for p in _other_dbs():
         try:
-            oc = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=5)
-            try:
-                for chk, det in oc.execute("SELECT i.chk, i.detail FROM issues i JOIN ignored g ON g.id = i.id WHERE g.until IS NULL OR g.until > ?", (now,)):
-                    try: keys |= card_keys(chk, json.loads(det or "{}"))
-                    except Exception: pass
-            finally: oc.close()
-        except Exception as e: log("couldn't read the Ignores of another server (%s): %r" % (os.path.basename(os.path.dirname(p)) or "main", e))
+            mine = set()
+            for chk, det in ro_rows(p, "SELECT i.chk, i.detail FROM issues i JOIN ignored g ON g.id = i.id WHERE g.until IS NULL OR g.until > ?", (now,), tries=2, timeout=3):
+                try: mine |= card_keys(chk, json.loads(det or "{}"))
+                except Exception: pass
+            _SHARED["last"][p] = mine
+            keys |= mine
+        except Exception as e:
+            old = _SHARED["last"].get(p)             # v0.4.6: still busy after the retries: keep that server's last good list
+            keys |= old or set()
+            log("couldn't read the Ignores of another server (%s): %r%s" % (os.path.basename(os.path.dirname(p)) or "main", e,
+                "; using the list from its last good read" if old is not None else ""))
     _SHARED.update(at=time.time(), keys=keys)
     return keys
 
@@ -572,7 +602,7 @@ def event(kind, text):
     with db() as c:
         c.execute("INSERT INTO events (at, kind, text) VALUES (?,?,?)", (now_iso(), kind, text))
     _STATS["v"] = None                     # something changed: the Space saved / Jobs left rings recount
-    log("%s: %s" % (kind, text))
+    log("%s: %s" % (kind, ms_words(text)))
 
 # ---------------- media server (v0.2: one door for every request) ----------------
 # Everything Library Doctor asks the media server goes through ms_request(). The rest of the code speaks Plex's API
@@ -655,6 +685,24 @@ def _jf_auth(p):
 def _jf_get(p, path, params=None, timeout=60):
     q = urllib.parse.urlencode(params or {})
     return http(p["url"].rstrip("/") + path + ("?" + q if q else ""), _jf_auth(p), timeout=timeout)
+
+_JF_ADMIN = {}
+def ms_locked(rk):
+    """v0.4.6: True when this Jellyfin/Emby item has 'Lock this item' on, i.e. someone set it up by hand on purpose
+    (for example cleared a wrong match). Plex, or any error: False, so the card still shows."""
+    p = S.get("plex") or {}
+    if ms_kind(p) == "plex": return False
+    try:
+        uid = _JF_ADMIN.get(p.get("url"))
+        if not uid:
+            us = _jf_get(p, "/Users", timeout=15)
+            us = us if isinstance(us, list) else (us.get("Items") or [])
+            uid = next((u.get("Id") for u in us if (u.get("Policy") or {}).get("IsAdministrator")), None) or (us[0].get("Id") if us else None)
+            if not uid: return False
+            _JF_ADMIN[p.get("url")] = uid
+        return bool(_jf_get(p, "/Users/%s/Items/%s" % (uid, ms_sid(rk)), timeout=15).get("LockData"))
+    except Exception:
+        return False
 
 def _jf_send(p, method, path, params=None, body=None, timeout=60):
     q = urllib.parse.urlencode(params or {})
@@ -1325,7 +1373,7 @@ MOVE_LOCK = threading.Lock()
 STATE = {"running": False, "step": "", "progress": 0.0}
 
 def iid(*parts):
-    return hashlib.sha1("|".join(str(p) for p in parts).encode()).hexdigest()[:16]
+    return hashlib.sha1("|".join(str(p) for p in parts).encode(), usedforsecurity=False).hexdigest()[:16]
 
 def in_trash():
     with db() as c:
@@ -1560,12 +1608,10 @@ def scan():
         if len(miss) > 50 and len(miss) > 0.3 * max(1, n_files):
             issues = [it for it in issues if not (it["chk"] == "missing" and it["detail"].get("kind") != "gaps")]
             note = "Suspect: %d of %d files looked missing, which usually means a folder mapping problem, so they aren't shown. Check Settings → Folder check." % (len(miss), n_files)
-            log(note)
+            log(ms_words(note))
         if IS_CHILD and PRIMARY_DB and os.path.isfile(PRIMARY_DB):          # v0.4.0: the main server's cards win
             try:
-                pc = sqlite3.connect("file:%s?mode=ro" % PRIMARY_DB, uri=True, timeout=10)
-                try: main_ids = {r[0] for r in pc.execute("SELECT id FROM issues")}
-                finally: pc.close()
+                main_ids = {r[0] for r in ro_rows(PRIMARY_DB, "SELECT id FROM issues")}
                 before = len(issues)
                 issues = [it for it in issues if it["chk"] in SERVER_CHKS or it["id"] not in main_ids]
                 if before != len(issues): log("%d card%s already shown for the main server" % (before - len(issues), "" if before - len(issues) == 1 else "s"))
@@ -1846,6 +1892,8 @@ def restore(trash_id):
         with db() as c:
             t = c.execute("SELECT * FROM trash WHERE id=? AND restored_at IS NULL AND purged_at IS NULL", (trash_id,)).fetchone()
         if not t: return {"ok": False, "error": "That file isn't in the trash."}
+        if not (os.path.realpath(os.path.dirname(t["src"])) + os.sep).startswith(MEDIA_ROOT + os.sep) or is_trash_path(t["src"]) or not is_trash_path(t["dst"]):
+            return {"ok": False, "error": "That trash entry doesn't point inside your media folder, so nothing was changed."}   # v0.4.6
         if os.path.exists(t["src"]): return {"ok": False, "error": "A file already exists at the original place, so nothing was changed."}
         if not os.path.isfile(t["dst"]): return {"ok": False, "error": "The file is no longer in the trash."}
         os.makedirs(os.path.dirname(t["src"]), exist_ok=True)
@@ -2027,14 +2075,32 @@ _RB = {"at": 0, "bins": []}
 QBM_BIN_DAYS = int(os.environ.get("LD_QBM_BIN_DAYS", "14"))   # qbit_manage recyclebin.empty_after_x_days
 _RB_NOUTIME = set()
 
+def _rb_forbidden():
+    """v0.4.6: folders a recycle bin may not be, sit inside or contain (library tops, arr root folders). None = can't tell."""
+    out = set()
+    for a in S.get("arrs") or []:
+        if not (a.get("url") and a.get("key")): continue
+        try: out |= {os.path.realpath(r["path"].rstrip("/")) for r in arr(a, "/rootfolder") if r.get("path")}
+        except Exception: return None
+    try:
+        for sec in plex("/library/sections").get("Directory", []):
+            out |= {os.path.realpath(l["path"].rstrip("/")) for l in sec.get("Location", []) if l.get("path")}
+    except Exception: pass                                      # the arr root folders are the important ones
+    return out
+
 def recycle_bins():
     if time.time() - _RB["at"] < 600: return _RB["bins"]
     bins = []
+    forbid = _rb_forbidden()
     for a in S.get("arrs", []):
         try:
             mm = arr(a, "/config/mediamanagement")
             raw = (mm.get("recycleBin") or "").rstrip("/")
             root = os.path.realpath(raw) if raw else ""
+            if root and forbid is None:
+                log("recycle bin of %s: skipped (couldn't read the root folders to check it)" % a["name"]); continue
+            if root and any(root == f or f.startswith(root + os.sep) or root.startswith(f + os.sep) for f in forbid):
+                log("recycle bin of %s: %s is (or holds) a library folder, so Library Doctor won't touch it" % (a["name"], root)); continue
             if root and root.startswith(MEDIA_ROOT + os.sep) and not is_trash_path(root) and os.path.isdir(root):
                 bins.append({"arr": a, "root": root, "days": int(mm.get("recycleBinCleanupDays") or 7)})
         except Exception as e:
@@ -2271,6 +2337,7 @@ def movie_meta(m, lib, sec, std, owners, movies, by_path):
     rk, g = m["ratingKey"], guids(m)
     title, links = "%s (%s)" % (m.get("title"), m.get("year", "?")), [plex_link(m["ratingKey"])]
     if std and not m.get("guid", "").startswith("plex://"):
+        if ms_locked(rk): return []                        # v0.4.6: locked by hand in Jellyfin/Emby: leave it alone
         return [_meta("unmatched", lib, rk, title, "att", "Plex couldn't match this to a film, so it has no proper info or artwork.",
                       "Refresh tries the match again. If that doesn't work, use Fix Match on the film's page in Plex.", ["refresh"], links, section=sec,
                       paths=[pt["file"] for md in m.get("Media", []) for pt in md.get("Part", []) if pt.get("file")][:5])]
@@ -2307,6 +2374,7 @@ def show_meta(sh, eps, lib, sec, std, owners, series, sonarr_paths, sonarr_title
     rk, tv = sh["ratingKey"], guids(sh).get("tvdb")
     title, links = sh.get("title") or "?", [plex_link(sh["ratingKey"])]
     if std and not sh.get("guid", "").startswith("plex://"):
+        if ms_locked(rk): return []                        # v0.4.6: locked by hand in Jellyfin/Emby: leave it alone
         return [_meta("unmatched", lib, rk, title, "att", "Plex couldn't match this to a show, so it has no proper info or artwork.",
                       "Refresh tries the match again. If that doesn't work, use Fix Match on the show's page in Plex.", ["refresh"], links, section=sec,
                       paths=[pt["file"] for e in (eps or [])[:3] for md in e.get("Media", []) for pt in md.get("Part", []) if pt.get("file")][:5])]
@@ -2548,7 +2616,7 @@ def _naming_fix(done_id, issue_id, title, d, titles):
         c.execute("UPDATE done SET status=?, note=?, checked_at=? WHERE id=?", (status, note, now_iso(), done_id))
         if status == "ok": c.execute("DELETE FROM issues WHERE id=?", (issue_id,))
     event("metadata", "%s: %s" % (title, note))
-    log("naming fix %s: %s" % (issue_id, note))
+    log("naming fix %s: %s" % (issue_id, ms_words(note)))
 
 def meta_fix(issue_id, how):
     with db() as c:
@@ -2636,7 +2704,7 @@ def _meta_fix(done_id, issue_id, title, d, how):
         elif left:                                    # keep the card, but only for the titles still wrong
             d2 = dict(d, eps=left, text="%d episode%s still called \u201cEpisode N\u201d in Plex. Sonarr has the real titles." % (len(left), "" if len(left) == 1 else "s"))
             c.execute("UPDATE issues SET detail=? WHERE id=?", (json.dumps(d2), issue_id))
-    log("metafix %s %s: %s" % (issue_id, how, note))
+    log("metafix %s %s: %s" % (issue_id, how, ms_words(note)))
 
 # ---------------- file health (stage 3) ----------------
 BROKEN_BYTES = 5 * 1024 * 1024
@@ -2987,7 +3055,7 @@ def _health_search(done_id, ref, moved=None):
         note = "Moved to the trash, but couldn't ask %s to search: %s" % (ref.get("arr"), e)
     with db() as c:
         c.execute("UPDATE done SET status=?, note=?, checked_at=? WHERE id=?", (status, note, now_iso(), done_id))
-    log("health search %s: %s" % (done_id, note))
+    log("health search %s: %s" % (done_id, ms_words(note)))
 
 # ---------------- release groups to avoid (v0.1.7) ----------------
 # When one release group keeps supplying files Library Doctor had to replace (broken, too short, wrong audio language),
@@ -3690,7 +3758,7 @@ def _lang_search(done_id, ref, moved):
         note = "Moved to the trash, but couldn't ask %s to search: %s" % (ref.get("arr"), e)
     with db() as c:
         c.execute("UPDATE done SET status=?, note=?, checked_at=? WHERE id=?", (status, note, now_iso(), done_id))
-    log("lang search %s: %s" % (done_id, note))
+    log("lang search %s: %s" % (done_id, ms_words(note)))
 
 # ---------------- space forecast (v0.1.6) ----------------
 # One free-space reading per day (the latest of the day wins). After a week of readings, a straight line through "used"
@@ -5281,6 +5349,7 @@ def notify_channels():
 def notify(title, message, priority=5, page=""):
     if IS_CHILD and SERVER_LABEL:                                # v0.4.0
         title = title.replace("Library Doctor", "Library Doctor (%s)" % SERVER_LABEL, 1) if "Library Doctor" in title else "%s: %s" % (SERVER_LABEL, title)
+    message = ms_words(message)                                  # v0.4.6: Jellyfin/Emby notifications say their own name, like the page
     chans = notify_channels()
     if not chans: return {"ok": False, "error": "No notification channel is set up (Settings → Optional)."}
     res = [(k, notify_one(k, e, title, message, priority, page)) for k, e in chans]
@@ -5841,7 +5910,7 @@ def _remux(done_id, issue_id, title, d):
         REMUX_LOCK.release()
     with db() as c:
         c.execute("UPDATE done SET status=?, note=?, checked_at=?, moved=?, trash_ids=? WHERE id=?", (status, note, now_iso(), json.dumps(moved), json.dumps(tids), done_id))
-    log("remux %s: %s" % (done_id, note))
+    log("remux %s: %s" % (done_id, ms_words(note)))
 
 def uw_move(item_id, until=None, show=False):
     """Keep / Show again for one Unwatched item, applied to the stored card straight away (the nightly scan does the same from Tautulli)."""
@@ -6086,13 +6155,13 @@ def smaller_search(issue_id):
         rej = [x for x in (r.get("rejections") or []) if not any(k in x.lower() for k in OK_REJECT)]
         if rej or r.get("downloadAllowed") is False: continue
         if r.get("protocol") == "torrent" and not (r.get("seeders") or 0): continue
-        k = hashlib.sha1(("%s|%s" % (r.get("indexerId"), r.get("guid"))).encode()).hexdigest()[:12]
+        k = hashlib.sha1(("%s|%s" % (r.get("indexerId"), r.get("guid"))).encode(), usedforsecurity=False).hexdigest()[:12]
         same = re.sub(r"[^a-z0-9]", "", (r.get("title") or "").lower())   # the same release on several indexers: show it once
         if k in keep or any(re.sub(r"[^a-z0-9]", "", (x.get("title") or "").lower()) == same for x in keep.values()): continue
         keep[k] = r
         out.append({"key": k, "title": r.get("title", ""), "size": r["size"], "saves": cur - r["size"], "quality": q.get("name", ""),
                     "flags": release_flags(r.get("title", "")), "protocol": r.get("protocol", ""), "indexer": r.get("indexer", ""),
-                    "age": r.get("age"), "seeders": r.get("seeders")})
+                    "age": _int_or_none(r.get("age")), "seeders": _int_or_none(r.get("seeders"))})
         if len(out) >= 6: break
     SMALLER_CACHE[issue_id] = {"t": time.time(), "rel": keep, "arr": a["name"], "movie": int(ref["id"]), "cur": cur, "path": mf.get("path")}
     if not out:
@@ -6529,7 +6598,7 @@ def _health_card(app, source, typ, msg, wiki, public, page, upd_info=None):
             "%s can't do its job until this is fixed. Open it to see the details." % app if sev == "bad" else
             "This is %s's own warning, shown here so you don't have to open every app." % app)
     links = [{"label": "Open in %s" % app, "url": public.rstrip("/") + page}] if public else []
-    if wiki: links.append({"label": "What does this mean?", "url": wiki})
+    if wiki and re.match(r"https?://", str(wiki), re.I): links.append({"label": "What does this mean?", "url": wiki})
     detail = {"kind": "update" if upd else "health", "source": source, "text": msg, "note": note, "fixes": []}
     if upd and upd_info:
         detail.update(upd_info)
@@ -7371,8 +7440,12 @@ def incomplete_cards():
                  detail={"kind": "incomplete", "arr": "", "items": items, "count": n, "fixes": ["clearinc"], "text": text, "note": note, "size": size},
                  links=[])]
 
-def _trash_tree(src, reason, title):
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-incomplete-" + hashlib.sha1(src.encode()).hexdigest()[:8]
+def _int_or_none(v):
+    try: return None if v is None else int(v)
+    except (TypeError, ValueError): return None
+
+def _trash_incomplete(src, reason, title):
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-incomplete-" + hashlib.sha1(src.encode(), usedforsecurity=False).hexdigest()[:8]
     files = [src] if not os.path.isdir(src) else [os.path.join(d, f) for d, _, fs in os.walk(src) for f in fs]
     for f in files:
         if os.path.islink(f): continue
@@ -7400,7 +7473,7 @@ def _clear_incomplete(issue_id, row, d, only=None):
             if p not in fresh: probs.append("%s: in use again or changed, left alone" % it["title"][:60]); continue
             if not os.path.realpath(p).startswith(fresh[p]["root"] + "/"): probs.append("%s: not inside the incomplete folder" % it["title"][:60]); continue
             try:
-                _trash_tree(p, "Left in the incomplete folder", it["title"]); okn += 1; freed += it["size"]
+                _trash_incomplete(p, "Left in the incomplete folder", it["title"]); okn += 1; freed += it["size"]
             except Exception as e: probs.append("%s: %s" % (it["title"][:60], e))
     note = "Moved to the trash: %d of %d (%s)%s." % (okn, len(items), human(freed), (". Not done: " + "; ".join(probs)) if probs else "")
     left = [x for x in d["items"] if os.path.lexists(x["path"])]
@@ -7469,9 +7542,21 @@ def _retry(a, it):
     elif it.get("episodeId"):
         arr(a, "/command", {"name": "EpisodeSearch", "episodeIds": [int(it["episodeId"])]}, "POST")
 
+def _download_path(src):
+    """v0.4.6: the real path of a download if it's safely inside /media/downloads (not the folder itself, not a link), else None.
+    The path comes from qBittorrent/Radarr/Sonarr, so '../' and symlinks must not lead out of the downloads folder."""
+    dl = os.path.realpath(os.path.join(MEDIA_ROOT, "downloads"))
+    if not src or os.path.islink(src.rstrip("/")): return None
+    rp = os.path.realpath(src)
+    try:
+        if rp == dl or os.path.commonpath([rp, dl]) != dl: return None
+    except ValueError: return None
+    return rp if os.path.exists(rp) else None
+
 def _trash_tree(src, title, reason, tag):
     """Move a download (file or folder) under /media/downloads into LD's trash, recording each file for Put back."""
-    if not src.startswith(MEDIA_ROOT + "/downloads/") or not os.path.exists(src): return "its files aren't under /media/downloads (or are already gone)"
+    src = _download_path(src)
+    if not src: return "its files aren't under /media/downloads (or are already gone)"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tag
     files = [src] if os.path.isfile(src) else [os.path.join(d, f) for d, _, fs in os.walk(src) for f in fs]
     for f in files:
@@ -7526,8 +7611,8 @@ def _remove_leftover(it):
     if not op: return "qBittorrent isn't set up in Library Doctor"
     info = _qbit_info(op, it["downloadId"])
     if not info: return "qBittorrent doesn't have it any more"
-    src = info.get("content_path") or ""
-    if not src.startswith(MEDIA_ROOT + "/downloads/") or not os.path.exists(src): return "its files aren't under /media/downloads"
+    src = _download_path(info.get("content_path") or "")
+    if not src: return "its files aren't under /media/downloads"
     op.open(S["qbit"]["url"] + "/api/v2/torrents/delete", data=urllib.parse.urlencode({"hashes": it["downloadId"].lower(), "deleteFiles": "false"}).encode(), timeout=20).read()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-leftover-" + it["downloadId"][:8].lower()
     files = [src] if os.path.isfile(src) else [os.path.join(d, f) for d, _, fs in os.walk(src) for f in fs]
@@ -7689,15 +7774,23 @@ def is_loopback(s):
 def host_name(h):
     h = (h or "").strip().lower()
     return (h[1:].split("]")[0] if h.startswith("[") else h.split(":")[0]).rstrip(".")
+_LAN_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost")
 def host_ok(h):
     n = host_name(h)
-    return not ALLOWED_HOSTS or not n or n in ALLOWED_HOSTS or n == "localhost" or _ipobj(n) is not None
-_BLOCK_NOTE = {"t": 0}
-def note_blocked(ip, why):
-    """Remember (at most once a minute) that a request was refused, for the warning on the page."""
-    if time.time() - _BLOCK_NOTE["t"] < 60: return
-    _BLOCK_NOTE["t"] = time.time()
-    log("refused a request from %s: %s" % (ip, why))
+    if not n or n == "localhost" or _ipobj(n) is not None or n in ALLOWED_HOSTS: return True
+    if ALLOWED_HOSTS: return False
+    if AUTH_ON: return True             # with the login on, a page on another name has no session cookie (SameSite=Strict)
+    # v0.4.6: login off and no LD_ALLOWED_HOSTS: only names that can't come from the internet (tower, nas.local, ...),
+    # so a web page can't point its own domain at your server and talk to Library Doctor (DNS rebinding).
+    return "." not in n or n.endswith(_LAN_SUFFIXES)
+_BLOCK_NOTE = {True: 0, False: 0}
+def note_blocked(ip, why, alert=True):
+    """Remember (at most once a minute) that a request was refused, for the warning on the page.
+    v0.4.6: alert=False (a request from this machine itself, not through a proxy) is only logged: it can't come from the internet."""
+    if time.time() - _BLOCK_NOTE[alert] < 60: return
+    _BLOCK_NOTE[alert] = time.time()
+    log("refused a request from %s%s: %s" % (ip, "" if alert else " (this machine, no warning shown)", why))
+    if not alert: return
     try: kv_set("security_blocked", {"at": now_iso(), "ip": str(ip)[:60], "why": why})
     except Exception: pass
 
@@ -7734,6 +7827,31 @@ def auth_check(pw):
     if not a or not isinstance(pw, str): return False
     return hmac.compare_digest(_hash_pw(pw, a["salt"], int(a.get("rounds", PBKDF2_ROUNDS))), a["hash"])
 
+# v0.4.6: until a password exists, creating it needs a one-time code from the container log (or /config/setup-code.txt),
+# so someone else on the network (or a web page) can't create the password first.
+SETUP = {"code": ""}
+SETUP_FILE = os.path.join(CONFIG_DIR, "setup-code.txt")
+def setup_code_start():
+    if IS_CHILD or not AUTH_ON or auth_get():
+        try: os.remove(SETUP_FILE)
+        except OSError: pass
+        return
+    abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"              # no 0/O, 1/I
+    c = "".join(secrets.choice(abc) for _ in range(8)); SETUP["code"] = c[:4] + "-" + c[4:]
+    try:
+        fd = os.open(SETUP_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f: f.write(SETUP["code"] + "\n")
+    except OSError: pass
+    log("=" * 60)
+    log("FIRST START: open Library Doctor and create your password.")
+    log("Setup code: %s   (also in /config/setup-code.txt; a new one is made each restart)" % SETUP["code"])
+    log("=" * 60)
+def setup_code_ok(v):
+    want = SETUP["code"].replace("-", "")
+    got = str(v or "").upper().replace("-", "").replace(" ", "")
+    return bool(want) and hmac.compare_digest(got.encode(), want.encode())
+_SETUP_LOCK = threading.Lock()
+
 def pw_problem(pw):
     if not isinstance(pw, str) or len(pw) < 10: return "Use at least 10 characters."
     if len(pw) > 200: return "That's too long."
@@ -7747,7 +7865,7 @@ def _locked(key):
             if not _FAILS[k]: del _FAILS[k]
         recent = [t for t in _FAILS.get(key, []) if now - t < 600]
         everyone = sum(len([t for t in v if now - t < 600]) for v in _FAILS.values())
-    return len(recent) >= 10 or everyone >= 50          # one address, or a spread-out guessing run
+    return len(recent) >= 10 or (everyone >= 50 and len(recent) >= 1)   # one address; in a spread-out run, any address that has missed once (v0.4.6)
 
 def _fail(key):
     with _FAIL_LOCK: _FAILS.setdefault(key, []).append(time.time())
@@ -7988,10 +8106,8 @@ def phone_tokens():
     try:
         if IS_CHILD:
             if not PRIMARY_DB or not os.path.isfile(PRIMARY_DB): return []
-            pc = sqlite3.connect("file:%s?mode=ro" % PRIMARY_DB, uri=True, timeout=10)
-            try: return [(r[0], r[1]) for r in pc.execute("SELECT id, push FROM devices WHERE push IS NOT NULL AND push != ''")]
+            try: return [(r[0], r[1]) for r in ro_rows(PRIMARY_DB, "SELECT id, push FROM devices WHERE push IS NOT NULL AND push != ''", tries=2, timeout=3)]
             except sqlite3.OperationalError: return []
-            finally: pc.close()
         with db() as c: return [(r["id"], r["push"]) for r in c.execute("SELECT id, push FROM devices WHERE push IS NOT NULL AND push != ''")]
     except Exception as e:
         log("phone list failed: %r" % e); return []
@@ -8070,6 +8186,10 @@ def _with_secrets(kind, e):
     if kind in ("plex", "servers"):          # v0.2: never hand a saved Plex token to Jellyfin/Emby (or the other way round)
         if e.get("kind") not in ("plex", "jellyfin", "emby"): e["kind"] = "plex"
         if isinstance(old, dict) and (old.get("kind") or "plex") != e["kind"]: old = None
+    def _origin(u):
+        pu = urllib.parse.urlparse(str(u or "").strip().lower())
+        return (pu.scheme, pu.hostname, pu.port or (443 if pu.scheme == "https" else 80))
+    if isinstance(old, dict) and old.get("url") and e.get("url") and _origin(old["url"]) != _origin(e["url"]): old = None   # v0.4.6
     for f in SECRET_FIELDS:
         if not e.get(f) and isinstance(old, dict) and old.get(f): e[f] = old[f]
     e.pop("_i", None)
@@ -8437,6 +8557,13 @@ def settings_save(new):
     for a in cfg["arrs"]:
         if a.get("kind") not in ("radarr", "sonarr"): return {"ok": False, "msg": "Pick Radarr or Sonarr for %s." % a["name"]}
         if (a.get("fallback") or "") not in ("",) + tuple(FALLBACKS): return {"ok": False, "msg": "Pick a fallback from the list for %s." % a["name"]}
+    for k in SINGLE + LISTS:                                 # v0.4.6: web addresses only
+        for e in (cfg[k] if k in LISTS else [cfg.get(k)]):
+            if not isinstance(e, dict) or k == "email": continue
+            for f in ("url", "public"):
+                v = str(e.get(f) or "").strip()
+                if v and not re.match(r"https?://[^\s/]", v, re.I):
+                    return {"ok": False, "msg": "The %saddress for %s should start with http:// or https:// (for example http://192.168.1.10:7878)." % ("public " if f == "public" else "", e.get("name") or k.capitalize())}
     if cfg.get("plex"):
         t = settings_test("plex", dict(cfg["plex"]))
         if t.get("machine"): cfg["plex"]["machine"] = t["machine"]
@@ -8828,7 +8955,7 @@ def servers_sync():
         for sid in [x for x in _KIDS if x not in want]:
             log("stopping %s (removed from Settings)" % _KIDS[sid]["name"]); _kid_stop(sid)
         for sid, sv in want.items():
-            cfg = _child_cfg(sv); sig = hashlib.sha1(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+            cfg = _child_cfg(sv); sig = hashlib.sha1(json.dumps(cfg, sort_keys=True).encode(), usedforsecurity=False).hexdigest()
             k = _KIDS.get(sid)
             if k and k["sig"] == sig and k["proc"].poll() is None: continue
             if k: _kid_stop(sid)
@@ -8943,6 +9070,7 @@ MAIN_ONLY = ("/api/auth", "/api/login", "/api/logout", "/api/settings", "/api/se
 
 class H(BaseHTTPRequestHandler):
     server_version = "LibraryDoctor/2"
+    timeout = 60                                     # v0.4.6: a client that stops sending doesn't hold a thread forever
     def log_message(self, fmt, *a): pass
     def _peer(self): return self.client_address[0]
     def _ip(self):
@@ -8959,7 +9087,9 @@ class H(BaseHTTPRequestHandler):
             return None if INTERNAL_TOKEN and hmac.compare_digest(self.headers.get("X-LD-Internal") or "", INTERNAL_TOKEN) else "Refused."
         if not host_ok(self.headers.get("Host")):
             why = "the address %s isn't in LD_ALLOWED_HOSTS" % host_name(self.headers.get("Host"))[:80]
-            note_blocked(self._peer(), why); return "Refused: " + why + "."
+            peer = self._peer()                      # v0.4.6: no page warning for this machine's own requests (a proxy on the
+            fwd = any(self.headers.get(k) for k in ("X-Forwarded-For", "X-Real-IP", "Forwarded"))   # same box still warns)
+            note_blocked(peer, why, alert=not (is_loopback(peer) and not fwd)); return "Refused: " + why + "."
         if not AUTH_ON:
             peer = self._peer()
             if not (is_loopback(peer) or (is_trusted_proxy(peer) if TRUSTED_PROXIES else is_local(peer))):
@@ -9081,9 +9211,13 @@ class H(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self.headers.get("X-LD") != "1" and not self._bearer()[0] and path != "/api/devices/claim":   # only our own page (or a phone key)
             return self.send(403, {"error": "forbidden"})
-        n = int(self.headers.get("Content-Length") or 0)
+        try: n = int(self.headers.get("Content-Length") or 0)
+        except ValueError: n = -1
+        if n < 0: return self.send(400, {"error": "bad request"})
         if n > 2_000_000: return self.send(413, {"error": "too big"})
-        body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        try: body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        except ValueError: return self.send(400, {"error": "bad request"})
+        if not isinstance(body, dict): return self.send(400, {"error": "bad request"})
         if path in ("/api/devices/claim", "/api/devices/pair") and not PHONE_APP:
             return self.send(404, {"ok": False, "error": "The phone app isn't available yet."})
         if path == "/api/devices/claim" and not IS_CHILD:     # v0.4.0: a phone swaps a pairing code for its own key
@@ -9096,9 +9230,20 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "token": tok, "version": APP_VERSION, "server": (S.get("plex") or {}).get("name") or ms_name()})
         if path == "/api/auth/setup":                  # first run only: create the password
             if not AUTH_ON or auth_get(): return self.send(409, {"ok": False, "msg": "A password is already set."})
+            key = self._ip()
+            if _locked(key): return self.send(429, {"ok": False, "msg": "Too many wrong codes. Try again in 15 minutes."})
+            if not setup_code_ok(body.get("code")):        # v0.4.6
+                _fail(key); time.sleep(1)
+                return self.send(200, {"ok": False, "msg": "That setup code isn't right. It's in the container log (or /config/setup-code.txt)."})
             bad = pw_problem(body.get("password"))
             if bad: return self.send(200, {"ok": False, "msg": bad})
-            auth_set(body["password"]); event("login", "Password created.")
+            with _SETUP_LOCK:
+                if auth_get(): return self.send(409, {"ok": False, "msg": "A password is already set."})
+                auth_set(body["password"])
+            SETUP["code"] = ""
+            try: os.remove(SETUP_FILE)
+            except OSError: pass
+            event("login", "Password created.")
             return self.send(200, {"ok": True}, cookie=self._cookie(session_new(self.client_address[0])))
         if path == "/api/login":
             if not AUTH_ON: return self.send(200, {"ok": True})
@@ -9305,4 +9450,5 @@ if __name__ == "__main__":
     try: learn_backfill()
     except Exception as e: log("learn backfill failed: %r" % e)
     log("Library Doctor listening on %s:%d (nightly scan at %02d:00, trash kept %d days)" % (LISTEN, PORT, SCAN_HOUR, TRASH_DAYS))
+    setup_code_start()
     ThreadingHTTPServer((LISTEN, PORT), H).serve_forever()

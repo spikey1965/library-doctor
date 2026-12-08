@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.6 (beta)
+
+- **Security checks on every build.** GitHub now runs CodeQL, Bandit and Trivy each time Library Doctor is built, plus Gitleaks, which checks every commit for leaked keys, tokens and passwords (none found). A build stops if Gitleaks finds one. Each build's page on the Actions tab shows what they found. See [SECURITY.md](SECURITY.md) for how to report a problem.
+- **Image security updates.** The image now installs the latest Alpine security updates when it's built. This clears the 19 high-severity package warnings Trivy found in 0.4.5 (busybox and krb5). Library Doctor didn't use the affected parts, but they're fixed anyway.
+- **Web addresses only.** App addresses in Settings must start with `http://` or `https://`. Library Doctor also refuses `file://` and other non-web addresses on every request it makes, so a wrong address can't read files inside the container.
+- **A setup code for the first password.** Until a password is set, creating it now needs a one-time code that Library Doctor prints in its log (and saves in `/config/setup-code.txt`). Before, anyone who reached the page first could set the password. Existing passwords aren't affected.
+- **Safer with the login off.** With `LD_AUTH=off` and no `LD_ALLOWED_HOSTS`, Library Doctor now only answers IP addresses and local names (`tower`, `nas.local`, `*.home.arpa`…). This stops a web page from pointing its own domain at your server to reach it. If you open it by a real domain name, put that name in `LD_ALLOWED_HOSTS`.
+- **No false alarms from the server itself.** A refused request from `127.0.0.1` (for example a test with `curl` on the server) is still refused and logged, but no longer shows the "check your port isn't reachable from the internet" warning. Requests that came through a proxy on the same machine still warn.
+- **The database is owner-only.** `ldoctor.db` is now readable only by the user Library Doctor runs as (left alone on NAS shares with permission lists).
+- **Fixes from a security review of the code.** An independent review went through the risky parts (file moves, logins, the page). Fixed:
+  - Empty Trash could delete a whole library if Radarr or Sonarr reported a library folder as its recycle bin. A recycle bin must now be a folder of its own, not a library or root folder, inside one, or above one.
+  - Download clean-ups checked paths by their text only, so a path with `../` or a link from the download client could reach outside the downloads folder. They now use the real path and must stay inside `/media/downloads`.
+  - Put Back now only moves files from Library Doctor's trash back into your media folder.
+  - Two kinds of text from Radarr/Sonarr (seeders and age in Find a smaller copy, and "What does this mean?" links) could have put code on the page if Radarr/Sonarr sent something nasty. Both are now cleaned, and links on the page only open web addresses.
+  - A saved API key or token is only reused when the address stays the same. Changing the address means typing the key again.
+  - Lots of wrong passwords from other addresses no longer lock you out if you haven't typed a wrong one yourself.
+  - The analysis CSV now quotes every cell, so a title can't act as a spreadsheet formula.
+  - Badly formed requests are refused straight away, and a client that stops sending can't hold the server.
+  - Fixed: **Move to trash** on Incomplete-folder cards always failed (two functions had the same name).
+- **Switching your main media server.** If you change the main media server (say Emby to Plex) and add the old one under **More media servers** in the same save, with its address and key, Library Doctor no longer warns that your old settings will be lost. Without that, it still asks first.
+- **Every log line and notification names your server.** 0.4.5 fixed some log lines; the rest now say Jellyfin or Emby too ("Jellyfin checked: all 13 season posters show now"), and so do notifications sent from an extra Jellyfin or Emby server.
+- **Ignores across servers when two scans overlap.** If one server's scan was writing while another read its Ignores, the read failed with "database is locked" and the ignored cards could show up again until the next scan. Library Doctor now waits and tries again, and if the other server is still busy it keeps the list from its last good read.
+- **Locked items aren't "unmatched".** In Jellyfin or Emby, an item with **Lock this item** on (for example one where you removed a wrong match on purpose) no longer gets the "couldn't match this" card. If the lock can't be checked, the card still shows.
+
 ## 0.4.5 (beta)
 
 - **Clean-ups don't leave empty folders.** When a clean-up moves the last file out of a film or season folder, that empty folder is removed too (Put Back makes it again). Library top folders, Radarr/Sonarr root folders and mount points are never removed, and nothing is removed if the folder still holds anything.

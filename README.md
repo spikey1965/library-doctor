@@ -91,13 +91,13 @@ Library Doctor works with just Plex, Jellyfin or Emby (new in 0.2.2). It then ru
    ```sh
    docker compose up -d
    ```
-3. Open `http://<your-server>:8790` and **create a password straight away**: until one is set, anyone who can reach the page could set it, so don't expose the port to the internet before this. Then add your media server (Plex, Jellyfin or Emby) under **Settings**, plus Radarr and/or Sonarr if you have them (recommended, see *No Radarr or Sonarr?* above). Press **Test** on each one, then **Save** and **Scan now**.
+3. Open `http://<your-server>:8790` and **create a password**. You'll need the one-time **setup code** from the container log (`docker logs library-doctor`) or from `config/setup-code.txt`, so nobody else can create the password first. Then add your media server (Plex, Jellyfin or Emby) under **Settings**, plus Radarr and/or Sonarr if you have them (recommended, see *No Radarr or Sonarr?* above). Press **Test** on each one, then **Save** and **Scan now**.
 
 After that it scans by itself every night at 3am.
 
 ### Unraid
 
-Library Doctor is in **Community Applications**: open **Apps**, search **Library Doctor** and click Install. Set **Media** to the share that holds your films and shows (e.g. `/mnt/user/data/media`); PUID 99 / PGID 100 are Unraid's defaults. Then open the WebUI and set a password.
+Library Doctor is in **Community Applications**: open **Apps**, search **Library Doctor** and click Install. Set **Media** to the share that holds your films and shows (e.g. `/mnt/user/data/media`); PUID 99 / PGID 100 are Unraid's defaults. Then open the WebUI and set a password, using the setup code from the container's log (click the Library Doctor icon → **Logs**).
 
 If it doesn't show up yet (new apps appear after the next Community Applications update), use **Docker → Add Container → Template repositories**, add `https://github.com/spikey1965/unraid-templates`, and pick **library-doctor**.
 
@@ -109,7 +109,7 @@ The [Synology guide](https://mymediabuild.uk/how-to-install-library-doctor-synol
 2. **Give your user Read/Write on the shares.** Control Panel → Shared Folder → **docker** → Edit → **Permissions** → tick **Read/Write** for your own user. Do the same for the share with your films and shows (e.g. `media`). Being an administrator isn't enough: inside a container your user isn't in the administrators group, so without this Library Doctor can't write its own settings.
 3. **File Station:** inside `docker`, make a folder `library-doctor`, and inside that a folder **`config`**. Synology's Docker doesn't create missing folders for you (otherwise it stops with *Bind mount failed: … does not exist*).
 4. **Find your IDs:** your user is usually **1026** and the users group **100**. To be sure, enable SSH (Control Panel → Terminal & SNMP) and run `id`.
-5. **Container Manager → Project → Create:** name `library-doctor`, path `/volume1/docker/library-doctor`, source **Create docker-compose.yml**, paste the compose file above with `PUID=1026`, `PGID=100` and your media share as `/volume1/media:/media`. Build, then open `http://your-nas:8790` and set a password.
+5. **Container Manager → Project → Create:** name `library-doctor`, path `/volume1/docker/library-doctor`, source **Create docker-compose.yml**, paste the compose file above with `PUID=1026`, `PGID=100` and your media share as `/volume1/media:/media`. Build, then open `http://your-nas:8790` and set a password, using the setup code from the container's **Log** tab.
 
 Keep Library Doctor's port on your home network (don't forward it on your router).
 
@@ -159,8 +159,8 @@ Library Doctor has its own login. If Authentik, Authelia or your proxy already p
 
 Behind a reverse proxy, also set:
 
-- `LD_TRUSTED_PROXIES` to your proxy's address or range (e.g. `172.16.0.0/12` for a proxy in Docker, `127.0.0.1` for one on the same host). Only then are `X-Forwarded-For` / `X-Forwarded-Proto` believed, so the login lock-out sees each visitor's real address. With `LD_AUTH=off`, Library Doctor then answers **only** those addresses; without it, only local network addresses.
-- `LD_ALLOWED_HOSTS` to the name you open it by (e.g. `ld.example.com`). Requests for any other name are refused, which stops a web page from making your browser talk to Library Doctor (DNS rebinding). Strongly recommended with `LD_AUTH=off`. IP addresses and `localhost` always work.
+- `LD_TRUSTED_PROXIES` to your proxy's address (e.g. `172.18.0.5` for a proxy container, `127.0.0.1` for one on the same host). Use the exact address where you can: a whole range like `172.16.0.0/12` also covers Docker's own gateway addresses, which outside visitors can show up as on some setups. Only then are `X-Forwarded-For` / `X-Forwarded-Proto` believed, so the login lock-out sees each visitor's real address. With `LD_AUTH=off`, Library Doctor then answers **only** those addresses; without it, only local network addresses.
+- `LD_ALLOWED_HOSTS` to the name you open it by (e.g. `ld.example.com`). Requests for any other name are refused, which stops a web page from making your browser talk to Library Doctor (DNS rebinding). Strongly recommended with `LD_AUTH=off`. IP addresses and `localhost` always work. Since 0.4.6, with `LD_AUTH=off` and this left empty, Library Doctor only answers IP addresses and local names (like `tower` or `nas.local`), so set it if you open Library Doctor by a real domain name.
 
 Refused requests show a red warning on the main screen for a week.
 

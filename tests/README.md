@@ -1,0 +1,15 @@
+# Tests
+
+Run these inside a throwaway Library Doctor container. Never run them against your real one.
+
+- `test_security.py`: web addresses only (file://, ftp://, data: refused) and Settings address checks.
+  `docker cp tests/test_security.py ld:/tmp/t.py && docker exec -e LD_CONFIG=/tmp/cfgt -e TP=8790 ld sh -c "mkdir -p /tmp/cfgt; python3 /tmp/t.py"`
+- `test_review_fixes.py`: the security review fixes (download paths, recycle bins, Put Back, links, lock-out, saved keys, bad requests).
+  `docker cp tests/test_review_fixes.py ld:/tmp/t.py && docker exec -e LD_CONFIG=/tmp/rcfg -e LD_MEDIA_ROOT=/tmp/media ld python3 /tmp/t.py`
+- `test_login_hosts.py`: setup code and host-name checks.
+  Login on (fresh /config): `docker exec ld python3 /tmp/t.py A <setup code from the log>`
+  Login off (`-e LD_AUTH=off`): `docker exec ld python3 /tmp/t.py B`
+- `test_pre5.py`: busy databases (wait and retry, last good Ignores kept), Jellyfin/Emby names in log lines and notifications, locked Jellyfin/Emby items not flagged as unmatched (uses a small fake Jellyfin on 127.0.0.1:18096).
+  `docker cp tests/test_pre5.py ld:/tmp/t.py && docker exec -e LD_CONFIG=/tmp/p5cfg ld python3 /tmp/t.py`
+- `test_loopback_alert.py`: a refused request from the server itself (127.0.0.1) shows no page warning; one through a proxy still does.
+  Start with `-e LD_AUTH=off -e LD_ALLOWED_HOSTS=ld.test`, then `docker cp tests/test_loopback_alert.py ld:/tmp/t.py && docker exec ld python3 /tmp/t.py`
