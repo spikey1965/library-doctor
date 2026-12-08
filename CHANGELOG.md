@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Licence:** from the next release Library Doctor is licensed under AGPL-3.0-or-later. Up to and including 0.4.10 it was released under the MIT licence, and those versions stay MIT.
+
 ## 0.4.10 (beta)
 
 - **Unwatched with Tracearr on a Jellyfin or Emby server:** if Tracearr isn't connected to that server, the card now says so ("Tracearr only follows Plex, so plays in Jellyfin don't count here"), because anything watched there can't be seen.

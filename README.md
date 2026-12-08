@@ -201,4 +201,4 @@ The app logos in Settings come from [dashboard-icons](https://github.com/homarr-
 
 Library Doctor is free and always will be. If it saves you some time, a ⭐ helps other people find it, and you can [buy me a coffee](https://buymeacoffee.com/bobgreggr) ☕ (no pressure).
 
-Made by [My Media Build](https://mymediabuild.uk). MIT licence.
+Made by [My Media Build](https://mymediabuild.uk). Licensed under AGPL-3.0-or-later, see [LICENSE](LICENSE). Up to and including v0.4.10 it was released under the MIT licence.
