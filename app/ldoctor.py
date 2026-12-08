@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.9"
+APP_VERSION = "0.4.10"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -6045,6 +6045,18 @@ def tracearr_watched(kind):
         if not cursor: break
     return out
 
+def tracearr_gap():
+    """v0.4.10: ' Tracearr only follows Plex, so plays in Jellyfin don't count here...' when Tracearr isn't connected to this
+    media server; '' when it is, or when Tracearr can't say (older versions have no /servers)."""
+    try: srv = tracearr_get("/servers").get("data") or []
+    except Exception: return ""
+    kinds = {(s.get("server_type") or "").lower() for s in srv if not s.get("historical")} - {""}
+    me = ms_kind()
+    if not kinds or me in kinds: return ""
+    names = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
+    return (" Tracearr only follows %s, so plays in %s don't count here: connect %s to Tracearr to include them." %
+            (and_list(sorted(names.get(k, k.title()) for k in kinds)), ms_name(), ms_name()))
+
 def tracearr_unwatched_scan(sections, sizes):
     tr = S.get("tracearr")
     STATE["step"] = "Checking what nobody watches (Tracearr)"
@@ -6056,6 +6068,7 @@ def tracearr_unwatched_scan(sections, sizes):
     except Exception as e:
         log("tracearr unwatched failed: %r" % e); return []
     full_year = bool(older)
+    gap = tracearr_gap()                                      # v0.4.10: Tracearr may not be connected to this server
     added_before = time.time() - UNWATCHED_MIN_AGE * 86400
     nowi = now_iso()
     with db() as c:
@@ -6097,7 +6110,7 @@ def tracearr_unwatched_scan(sections, sizes):
                         title="%d %s%s nobody has watched" % (len(items), what, "" if len(items) == 1 else "s"),
                         detail={"kind": "unwatched", "count": len(items), "total": total, "items": items[:60], "kept": kept, "what": what, "fixes": [],
                                 "text": "Together %s. Not played %s, and in the library for at least %d days." % (
-                                    human(total), "in the last year" if full_year else "since Tracearr started keeping history", UNWATCHED_MIN_AGE),
+                                    human(total), "in the last year" if full_year else "since Tracearr started keeping history", UNWATCHED_MIN_AGE) + gap,
                                 "note": "Nothing is ever deleted from here. Keep hides one for %s (or for good, from the Kept list). To free space, delete in Radarr/Sonarr so they don't download it again." % ("about 6 months" if KEEP_DAYS == 182 else "%d days" % KEEP_DAYS)},
                         links=[{"label": "Open Tracearr", "url": tr.get("public", "")}] if tr.get("public") else []))
     return out

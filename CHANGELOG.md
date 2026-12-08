@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.10 (beta)
+
+- **Unwatched with Tracearr on a Jellyfin or Emby server:** if Tracearr isn't connected to that server, the card now says so ("Tracearr only follows Plex, so plays in Jellyfin don't count here"), because anything watched there can't be seen.
+- Jellyfin/Emby pages: the schedule line now says it scans "straight after Library Doctor's check of" your main server, instead of "after Plex's nightly scan", which read like Plex's own library scan.
+- Tests: `tests/test_0410.py`.
+
 ## 0.4.9 (beta)
 
 Small fixes found while testing each app connection:
