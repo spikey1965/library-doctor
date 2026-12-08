@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.8 (beta)
+
+- **Fixed: Replace on TV episodes with the wrong audio language didn't ask for a new copy.** The files went to the trash, but blocking the old release failed ("couldn't ask Sonarr to search: 'id'"), so nothing was blocked and no search ran: the episode was just left missing. Films weren't affected. Blocking now works for one or several episodes, and if blocking ever fails the search still runs. If you saw that message, press Search in Sonarr for that episode (and blocklist the release in its History if it was the wrong language).
+- Tests: `tests/test_lang_replace.py`.
+
 ## 0.4.7 (beta)
 
 - **Fixed: good MKV files reported as damaged.** The 0.4.6 image picked up a newer ffmpeg (9.1) that prints a harmless notice ("Discarding stream metadata …") for most MKV files, and the quick test and deep check counted those notices as errors. So new File Health cards could say a good file was **damaged** or had **some errors**. Library Doctor now ignores that notice, and the first time 0.4.7 starts it forgets every result the notice spoiled and tests those files again. If you pressed Replace on one of those cards, Put back in the Trash still works until the trash empties.

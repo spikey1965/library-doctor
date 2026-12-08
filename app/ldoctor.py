@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.7"
+APP_VERSION = "0.4.8"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -3032,7 +3032,8 @@ def _health_search(done_id, ref, moved=None):
     status, note, blocked = "warn", "", 0
     try:
         a = arr_by_name(ref["arr"])
-        blocked = _block_release(a, ref, moved or []) if moved else 0     # v0.3.4: first, so the same bad release isn't fetched again
+        try: blocked = _block_release(a, ref, moved or []) if moved else 0     # v0.3.4: first, so the same bad release isn't fetched again
+        except Exception as e: log("replace: blocking the old release failed: %r" % e); blocked = 0   # v0.4.7: still search
         if ref["kind"] == "movie":
             arr(a, "/command", {"name": "RescanMovie", "movieId": int(ref["id"])}, "POST")
         else:
@@ -3732,14 +3733,19 @@ def _block_release(a, ref, moved):
     except Exception as e:
         log("blocklist history failed: %r" % e); return 0
     hist = hist if isinstance(hist, list) else hist.get("records", [])
-    if ref["kind"] != "movie":                                  # only this episode's events
-        hist = [h for h in hist if int(h.get("episodeId") or 0) == int(ref["id"])]
+    if ref["kind"] != "movie":                                  # only these episodes' events
+        # v0.4.7: wrong-language cards for episodes carry "ids" (a list), not "id"; reading ref["id"] raised KeyError, so the
+        # files went to the trash but nothing was blocked and no search ran
+        want = {int(i) for i in (ref.get("ids") or [ref.get("id")]) if i is not None}
+        hist = [h for h in hist if int(h.get("episodeId") or 0) in want]
     names = {os.path.basename(p) for p in moved}
     dl = {h.get("downloadId") for h in hist if h.get("eventType") in IMPORT_EVENTS
           and h.get("downloadId") and os.path.basename(((h.get("data") or {}).get("importedPath") or "").replace("\\", "/")) in names}
     if not dl:
         imp = sorted((h for h in hist if h.get("eventType") in IMPORT_EVENTS and h.get("downloadId")), key=lambda h: h.get("date") or "")
-        if imp: dl = {imp[-1]["downloadId"]}
+        last = {}
+        for h in imp: last[int(h.get("episodeId") or 0) if ref["kind"] != "movie" else 0] = h["downloadId"]
+        dl = set(last.values())
     n = 0
     for h in hist:
         if h.get("eventType") == "grabbed" and h.get("downloadId") in dl:
@@ -3753,14 +3759,15 @@ def _lang_search(done_id, ref, moved):
     status, note = "warn", ""
     try:
         a = arr_by_name(ref["arr"])
-        blocked = _lang_block(a, ref, moved)
+        try: blocked = _lang_block(a, ref, moved)
+        except Exception as e: log("replace: blocking the old release failed: %r" % e); blocked = 0   # v0.4.7: still search
         if ref["kind"] == "movie":
             arr(a, "/command", {"name": "RescanMovie", "movieId": int(ref["id"])}, "POST")
         else:
             arr(a, "/command", {"name": "RescanSeries", "seriesId": int(ref["series"])}, "POST")
         time.sleep(20)
         if ref["kind"] == "movie": arr(a, "/command", {"name": "MoviesSearch", "movieIds": [int(ref["id"])]}, "POST")
-        else: arr(a, "/command", {"name": "EpisodeSearch", "episodeIds": [int(i) for i in ref.get("ids") or []]}, "POST")
+        else: arr(a, "/command", {"name": "EpisodeSearch", "episodeIds": [int(i) for i in (ref.get("ids") or [ref.get("id")]) if i is not None]}, "POST")
         status = "waiting"
         note = ("%s is searching for another copy%s. If it finds one, it downloads " + dl_when() + " and shows up in Plex by itself.") % (
             a["name"], " (the old release is blocked)" if blocked else "")
