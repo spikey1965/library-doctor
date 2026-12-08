@@ -18,3 +18,5 @@ Set `-e TP=<port>` on every `docker exec` to the throwaway container's port: wit
   `docker exec -i -e LD_CONFIG=/tmp/cfg9 ld sh -c "mkdir -p /tmp/cfg9; python3 -" < tests/test_ffmpeg9.py`
 - `test_lang_replace.py`: wrong-language Replace on TV episodes blocks the right release(s) and always searches (fake Sonarr, no network).
   `docker exec -i -e LD_CONFIG=/tmp/lcfg ld sh -c "mkdir -p /tmp/lcfg; python3 -" < tests/test_lang_replace.py`
+- `test_049.py`: 0.4.9 fixes (Seerr report grammar + subtitle reports, failed searches in the nightly message, poster gaps not recurring, indexer title, lists, SAB link). No network.
+  `docker exec -i -e LD_CONFIG=/tmp/c49 ld sh -c "mkdir -p /tmp/c49; python3 -" < tests/test_049.py`

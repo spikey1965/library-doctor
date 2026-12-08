@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.8"
+APP_VERSION = "0.4.9"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -1083,6 +1083,11 @@ def plex_find_by_files(paths):
                 if any(pt.get("file") in paths for pt in md.get("Part", [])): return m
     return None
 
+def and_list(xs):
+    """v0.4.9: 'A', 'A and B', 'A, B and C'."""
+    xs = [str(x) for x in xs]
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
+
 def human(n):
     n = float(n or 0)
     for u in ("B", "KB", "MB", "GB", "TB"):
@@ -1158,7 +1163,7 @@ def mismatch_card(lib, key_parts, title, vers, links, section, rk=None):
         if n not in names: names.append(n)
     for v in vers: v.update(action="keep", reason="A different film, not a copy")
     return dict(id=iid("mismatch", lib, *key_parts), chk="dupes", sev="amb", title=title, library=lib,
-                detail={"kind": "mismatch", "text": "Plex has put different films together: %s." % " and ".join(names),
+                detail={"kind": "mismatch", "text": "Plex has put different films together: %s." % and_list(names),
                         "note": ("Nothing to delete: they're separate films and Plex matched one of them wrong. Split in Plex separates them "
                                  "and Plex matches each one again by itself." if rk else
                                  "Nothing to delete: they're separate films and Plex matched one of them wrong. Open it in Plex and use Fix Match on the wrong one."),
@@ -2935,15 +2940,20 @@ def seerr_scan(issues, sections, movies, series):
         title = title or "TMDB %s" % m.get("tmdbId")
         ok_file = bool(path and os.path.isfile(path))
         sec = _section_for(sections, path) if path else None
-        note = ("Library Doctor's own checks found nothing wrong with this file, so play a bit of it. If it's fine, Mark resolved tells %s in Seerr; "
-                "if not, Replace moves it to the trash and asks %s for a new copy (the report is closed with a note)." % (rep["by"], ref["arr"]) if ok_file and ref else
+        subs = rep["type"] == "subtitle"                           # v0.4.9: a new copy of the video doesn't fix subtitles
+        can_replace = ok_file and ref and not subs
+        note = ("It's about subtitles, so Replace (a new copy of the video) isn't offered. Search for subtitles for it in Bazarr%s, then press Mark resolved to tell %s in Seerr." % (
+                    " (the Subtitles check here shows what's missing)" if S.get("bazarr") else "", rep["by"]) if subs and ok_file else
+                "Library Doctor's own checks found nothing wrong with this file, so play a bit of it. If it's fine, Mark resolved tells %s in Seerr; "
+                "if not, Replace moves it to the trash and asks %s for a new copy (the report is closed with a note)." % (rep["by"], ref["arr"]) if can_replace else
                 "Library Doctor couldn't match this to a file (whole show or season, or not in Radarr/Sonarr). Open it in Seerr to see the details.")
+        what = "a problem" if rep["type"] == "other" else ("an " if rep["type"][0] in "aeiou" else "a ") + rep["type"] + " problem"
         out.append(dict(id=iid("seerr", r["id"]), chk="health", sev="amb", title=title, library=(sec or {}).get("title") or "Seerr",
-                        detail={"kind": "report", "text": "%s reported a %s problem in Seerr on %s%s" % (rep["by"], rep["type"], rep["at"], (": “%s”" % msg[:200]) if msg else "."),
+                        detail={"kind": "report", "text": "%s reported %s in Seerr on %s%s" % (rep["by"], what, rep["at"], (": “%s”" % msg[:200]) if msg else "."),
                                 "note": note, "path": path if ok_file else None, "size": os.path.getsize(path) if ok_file else 0, "ref": ref if ok_file else None,
                                 "section": (sec or {}).get("key"), "confidence": "check", "report": rep,
                                 "links": _link_info(path)["links"] if ok_file else 1,
-                                "fixes": (["replace"] if ok_file and ref else []) + ["seerrok"]},
+                                "fixes": (["replace"] if can_replace else []) + ["seerrok"]},
                         links=[{"label": "Open in Seerr", "url": rep["url"]}] + ([alink] if alink else [])))
     return out
 
@@ -3938,7 +3948,7 @@ def subs_scan(movies, series, trashed):
         hint = "" if "opensubtitlescom" in provs else " A free OpenSubtitles.com account (Bazarr \u203a Settings \u203a Providers) usually fills most of these gaps."
         out.append(dict(id=iid("subs-wanted", b["name"]), chk="subs", sev="att", title="Missing English subtitles", library=b["name"],
             links=[{"label": "Open " + b["name"] + " Wanted", "url": b["public"].rstrip("/") + "/wanted/series"}],
-            detail=dict(kind="wanted", text="%s %s no English subtitles." % (" and ".join(parts), "has" if len(eps) + len(mvs) == 1 else "have"),
+            detail=dict(kind="wanted", text="%s %s no English subtitles." % (and_list(parts), "has" if len(eps) + len(mvs) == 1 else "have"),
                         note="%s already searches for these every 6 hours with %d free source%s (%s), which don't have them.%s" % (b["name"], len(provs), "" if len(provs) == 1 else "s", ", ".join(provs) or "none", hint),
                         top=[{"t": t, "n": n} for t, n in top], films=[m["title"] for m in mvs[:8]], fixes=["searchall"], ref={"bazarr": b["name"]})))
     return out
@@ -5457,7 +5467,7 @@ def nightly_summary():
         new = [i for i in fresh if i["id"] not in tried]
         back = [i for i in fresh if i["id"] in tried]
         allopen = [r["chk"] for r in c.execute("SELECT id, chk FROM issues") if r["id"] not in ign]
-        done = [dict(r) for r in c.execute("SELECT title, status, note FROM done WHERE chk='health' AND checked_at > ? AND status IN ('ok','warn') AND (note LIKE '\u2713%' OR note LIKE 'No new copy%' OR note LIKE 'A new copy arrived%')", (last,))]
+        done = [dict(r) for r in c.execute("SELECT title, status, note FROM done WHERE chk='health' AND checked_at > ? AND status IN ('ok','warn') AND (note LIKE '\u2713%' OR note LIKE 'No new copy%' OR note LIKE 'A new copy arrived%' OR note LIKE 'Moved to the trash, but couldn''t ask%')", (last,))]
         trash = [dict(r) for r in c.execute("SELECT size, moved_at FROM trash WHERE restored_at IS NULL AND purged_at IS NULL")]
         smaller = [dict(r) for r in c.execute("SELECT title FROM done WHERE chk='quality' AND checked_at > ? AND (note LIKE '\u2713 Smaller copy%' OR note LIKE '\u2713 Tdarr converted%')", (last,))]
     soon = [t for t in trash if datetime.fromisoformat(t["moved_at"]) + timedelta(days=TRASH_DAYS) < datetime.now() + timedelta(days=1)]
@@ -5481,8 +5491,12 @@ def nightly_summary():
             prio = max(prio, 5)
     if back:
         lines.append("**Still there after a fix:** " + ", ".join(i["title"] for i in back[:6]) + (" and %d more" % (len(back) - 6) if len(back) > 6 else ""))
+    noask = [d for d in done if d["note"].startswith("Moved to the trash, but couldn't ask")]   # v0.4.9: these were left out
     arrived = [d for d in done if d["note"].startswith("\u2713")]
-    failed = [d for d in done if not d["note"].startswith("\u2713")]
+    failed = [d for d in done if not d["note"].startswith("\u2713") and d not in noask]
+    if noask:
+        lines.append("**Couldn't ask for a new copy:** " + ", ".join(d["title"] for d in noask[:6]) + (" and %d more" % (len(noask) - 6) if len(noask) > 6 else "")
+                     + ". The file is in the trash; search for it in Radarr/Sonarr (see Done for why)."); prio = max(prio, 5)
     if arrived: lines.append("**Replaced and re-downloaded:** " + ", ".join(d["title"] for d in arrived[:6]) + (" and %d more" % (len(arrived) - 6) if len(arrived) > 6 else ""))
     if failed: lines.append("**Still no good copy:** " + ", ".join(d["title"] for d in failed[:6]) + (" and %d more" % (len(failed) - 6) if len(failed) > 6 else ""))
     if smaller: lines.append("**Smaller now:** " + ", ".join(x["title"] for x in smaller[:6]))
@@ -6897,7 +6911,7 @@ def indexer_cards(a, health_items):
             if pl["mode"] in ("tag", "untag", "manual"): via, pnote = "prowlarr", prowlarr_plan_text(pl)
         except Exception as e: log("prowlarr plan for card failed: %r" % e)
         out.append(dict(id=iid("apps", a["name"], "indexer", n), chk="apps", sev="att", library=a["name"],
-                        title="%s: %s keeps failing and never finds anything" % (a["name"], n),
+                        title=("%s: %s keeps failing and never finds anything" if n in cur else "%s: %s failed often this week and never finds anything") % (a["name"], n),
                         detail={"kind": "indexer", "source": "indexer", "indexer": n, "indexer_id": i["id"], "fails": c,
                                 "text": ("" if n in cur else "It's working right now, but ") + "%s named it as failing in %d hourly check%s over the last 7 days, and nothing you downloaded in the last %d days came from it." % (
                                     a["name"], c, "" if c == 1 else "s", IDX_DAYS),
@@ -7164,7 +7178,7 @@ def dl_reason(it, qop=None):
             if sl: return ("SABnzbd says: %s%s." % (sl.get("status", "?"), (", %s left" % sl["timeleft"]) if sl.get("timeleft") and sl.get("timeleft") != "0:00:00" else ""), False)
             hi = http(base + "&mode=history&nzo_ids=" + urllib.parse.quote(it["downloadId"]), timeout=20).get("history") or {}
             sl = (hi.get("slots") or [None])[0]
-            if sl and sl.get("fail_message"): return ("SABnzbd couldn't finish it: %s." % sl["fail_message"].rstrip(".")[:120], False)
+            if sl and sl.get("fail_message"): return ("SABnzbd couldn't finish it: %s." % _sab_msg(sl["fail_message"])[:120], False)
             if sl: return ("SABnzbd says: %s." % sl.get("status", "?"), False)
             if (S.get("nzbget") or {}).get("url"): return _nzbget_reason(it["downloadId"]) or ("", False)
     except Exception as e:
@@ -7377,7 +7391,7 @@ def _inc_clients():
         for sl in (http(base + "&mode=history&limit=500", timeout=30).get("history") or {}).get("slots") or []:
             n = _inc_norm(sl.get("name"))
             if sl.get("status") not in ("Completed", "Failed"): used.add(n)
-            elif sl.get("status") == "Failed": why[n] = "SABnzbd gave up on it" + (": " + sl["fail_message"].rstrip(".")[:100] if sl.get("fail_message") else "")
+            elif sl.get("status") == "Failed": why[n] = "SABnzbd gave up on it" + (": " + _sab_msg(sl["fail_message"])[:100] if sl.get("fail_message") else "")
     q = S.get("qbit") or {}
     if q.get("url"):
         op = _qbit(); b = q["url"].rstrip("/")
@@ -7447,16 +7461,23 @@ def incomplete_cards():
     n, size = len(found), sum(x["size"] for x in found)
     roots = sorted({x["root"] for x in found})
     title = "Incomplete folder: %d leftover%s (%s)" % (n, "" if n == 1 else "s", human(size))
-    text = ("%s in %s that no download client is working on and nothing has touched for at least %d days, taking %s. "
-            "They're usually downloads that failed or were removed; nothing cleans this folder by itself." %
-            ("1 item" if n == 1 else "%d items" % n, " and ".join(roots), INCOMPLETE_DAYS, human(size)))
+    text = _inc_text(n, roots, size)
     note = ("Move to trash puts them in Library Doctor's trash (deleted after %d days, Put back works until then). "
             "Each one is checked again first: anything a download client has picked up again is left alone." % TRASH_DAYS)
     items = [{"title": x["title"], "path": x["path"], "size": x["size"], "files": x["files"], "days": x["days"],
-              "why": x["why"], "client": x["client"], "protocol": "untouched %d days" % x["days"], "ep": ""} for x in found]
+              "why": x["why"], "client": x["client"], "root": x["root"], "protocol": "untouched %d days" % x["days"], "ep": ""} for x in found]
     return [dict(id=iid("queue", "incomplete", *sorted(x["path"] for x in found)), chk="queue", sev="att", title=title, library="Downloads",
                  detail={"kind": "incomplete", "arr": "", "items": items, "count": n, "fixes": ["clearinc"], "text": text, "note": note, "size": size},
                  links=[])]
+
+def _sab_msg(m):
+    """v0.4.9: SABnzbd adds its help link ('... - https://sabnzbd.org/not-complete'): keep only the words."""
+    return re.sub(r"\s*[-\u2013]?\s*https?://\S+", "", m or "").strip().rstrip(".")
+
+def _inc_text(n, roots, size):
+    return ("%s in %s that no download client is working on and nothing has touched for at least %d days, taking %s. "
+            "They're usually downloads that failed or were removed; nothing cleans this folder by itself." %
+            ("1 item" if n == 1 else "%d items" % n, and_list(roots), INCOMPLETE_DAYS, human(size)))
 
 def _int_or_none(v):
     try: return None if v is None else int(v)
@@ -7501,6 +7522,8 @@ def _clear_incomplete(issue_id, row, d, only=None):
         if not left: c.execute("DELETE FROM issues WHERE id=?", (issue_id,))
         else:
             d = dict(d, items=left, count=len(left), size=sum(x["size"] for x in left))
+            roots = sorted({x["root"] for x in left if x.get("root")})     # v0.4.9: the paragraph follows the title
+            if roots: d["text"] = _inc_text(len(left), roots, d["size"])
             c.execute("UPDATE issues SET detail=?, title=? WHERE id=?", (json.dumps(d), "Incomplete folder: %d leftover%s (%s)" % (len(left), "" if len(left) == 1 else "s", human(d["size"])), issue_id))
     event("queue", "Incomplete folder: %s" % note)
     return {"ok": okn > 0, "error": "; ".join(probs) if not okn else ""}
@@ -8729,7 +8752,8 @@ def recurring(days=90, limit=8):
         key = (chk, (title or "").strip().lower(), library or "")          # one row per problem, however it was spotted
         r = rec.setdefault(key, {"title": title, "library": library, "chk": chk, "times": 0, "why": set(), "last": "", "ids": set()})
         r["times"] = max(r["times"], n); r["why"].add(why); r["last"] = max(r["last"], last or ""); r["ids"].add(issue_id)
-    SUMMARY = ("wanted", "tdarrmissed", "tdarrfail", "incomplete")     # running totals, not one problem: they come back by design
+    SUMMARY = ("wanted", "tdarrmissed", "tdarrfail", "incomplete",      # running totals, not one problem: they come back by design
+               "noposter", "seasonposters")                             # v0.4.9: artwork gaps come and go with every media-server refresh
     def skip(issue_id, kind=""):
         if issue_id in ign or kind in SUMMARY: return True
         o = openi.get(issue_id)

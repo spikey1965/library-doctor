@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.9 (beta)
+
+Small fixes found while testing each app connection:
+
+- **The nightly message now says when a Replace couldn't ask Radarr/Sonarr for a new copy** ("Couldn't ask for a new copy: ..."). Before, those were left out.
+- **Seerr reports:** "reported an audio problem" (not "a audio"), and "a problem" for Seerr's Other type. A subtitle report no longer offers Replace (a new copy of the video doesn't fix subtitles): it points you to Bazarr, then Mark resolved. On report cards Mark resolved is now the main button and Replace the second one, because the advice is to play a bit first. A report card without Replace (a whole season, say) said "seerrok" under Best fix; it now says what to do.
+- **Tiles:** Downloads says "to tidy up" when the only card is leftovers in the incomplete folder (nothing is stuck), and File Health says "to look at" while it holds reports or unsure results, instead of "to replace".
+- **Incomplete folder:** each leftover shows which download client it belongs to; after moving one to the trash the card's paragraph updates along with its title; lists read "A, B and C".
+- SABnzbd's failure reason is shown without its help link.
+- An indexer that's working again is titled "failed often this week" instead of "keeps failing".
+- Missing posters that come and go with each media-server refresh no longer count as "problems that keep coming back" (the count in the messages drops, a lot after a Jellyfin or Emby rebuild).
+- All servers page: says "files more than one server lists" with three or more servers, and Scan now no longer throws a script error there.
+- Tests: `tests/test_049.py`.
+
 ## 0.4.8 (beta)
 
 - **Fixed: Replace on TV episodes with the wrong audio language didn't ask for a new copy.** The files went to the trash, but blocking the old release failed ("couldn't ask Sonarr to search: 'id'"), so nothing was blocked and no search ran: the episode was just left missing. Films weren't affected. Blocking now works for one or several episodes, and if blocking ever fails the search still runs. If you saw that message, press Search in Sonarr for that episode (and blocklist the release in its History if it was the wrong language).
