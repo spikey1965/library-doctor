@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.11 (beta)
 
-- **Licence:** from the next release Library Doctor is licensed under AGPL-3.0-or-later. Up to and including 0.4.10 it was released under the MIT licence, and those versions stay MIT.
+- **Licence:** from this release Library Doctor is licensed under AGPL-3.0-or-later. Up to and including 0.4.10 it was released under the MIT licence, and those versions stay MIT.
+- **Re-announce works again:** pressing Re-announce on a stuck torrent sent the request but then showed an error. It now says it asked the trackers, and the card stays until the download moves or you press Remove & try another.
+- **Stuck torrents you added by hand:** a torrent added straight to qBittorrent or Transmission in Radarr's or Sonarr's category never counted as stuck, because they don't record when it was added. Library Doctor now asks the torrent client.
+- **Deep check on 4K with little memory:** when the container is short of memory, the deep check now plays the file on fewer threads (slower, but it gets checked) instead of skipping it, and waits up to 30 seconds for memory first. The memory it expects a 4K file to need is now measured again on ffmpeg 8 (about 250 MB on 1 thread, 340 MB on 4, was 290 and 410), so fewer 4K files are skipped.
+- **Clearer stuck download cards:** a failed Usenet download no longer says the reason twice or shows SABnzbd's help link, and Radarr's "wasn't grabbed by Radarr, skipping automatic download handling" now reads "Radarr didn't grab this download itself, so it won't clean it up or look for another copy by itself."
+- Tests: `tests/test_g8.py`, `tests/test_k3.py`.
 
 ## 0.4.10 (beta)
 

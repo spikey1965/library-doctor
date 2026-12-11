@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.10"
+APP_VERSION = "0.4.11"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -4335,8 +4335,15 @@ def deep_check_file(path, how):
     try: st = os.stat(path)
     except OSError: return None
     dur, height = _deep_probe(path)
-    need = ((250 + 40 * DEEP_THREADS) if height > 1440 else (100 + 15 * DEEP_THREADS)) * 1024 * 1024   # measured 4K HEVC: 245 MB on 1 thread, 349 MB on 4
-    free = _mem_free()
+    # Use fewer threads when memory is short (slower, but checked), and wait up to 30 s for memory to free up first.
+    tries = sorted({DEEP_THREADS, min(2, DEEP_THREADS), 1}, reverse=True)
+    threads, need, free = DEEP_THREADS, _quick_need(height, DEEP_THREADS), _mem_free()
+    for _ in range(6):
+        if free is None or free >= _quick_need(height, 1): break
+        time.sleep(5); free = _mem_free()
+    if free is not None:
+        threads = next((t for t in tries if _quick_need(height, t) <= free), 1); need = _quick_need(height, threads)
+        if threads < DEEP_THREADS and free >= need: log("deep check %s: %d MB free, so it plays on %d thread%s instead of %d" % (path, free // 1048576, threads, "" if threads == 1 else "s", DEEP_THREADS))
     if free is not None and free < need:
         res = {"path": path, "size": st.st_size, "mtime": st.st_mtime, "at": now_iso(), "status": "skip", "errors": 0, "got": 0, "dur": round(dur, 1),
                "msg": "Skipped: Library Doctor's container has only %d MB of memory free and a %s file needs about %d MB to play through. Raise its memory limit (mem_limit) to check it." % (
@@ -4347,7 +4354,7 @@ def deep_check_file(path, how):
         log("deep check %s: %s" % (path, res["msg"])); return res
     # -v warning: light damage only shows as "corrupt decoded frame", which ffmpeg prints as a warning, not an error.
     # Half the CPU threads, at the lowest priority, so anything else on the server goes first.
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "warning", "-threads", str(DEEP_THREADS), "-i", path,
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "warning", "-threads", str(threads), "-i", path,
            "-map", "0:v:0?", "-map", "0:a:0?", "-f", "null", "-", "-progress", "pipe:1", "-nostats"]
     def low():
         try: os.nice(19)
@@ -4526,8 +4533,10 @@ def _quick_probe(path):
 QUICK_KILLED = "killed"          # _quick_sample's got when the system stopped ffmpeg (nearly always: out of memory)
 
 def _quick_need(height, threads):
-    """Bytes one sample needs (measured: 4K HEVC about 245 MB on 1 thread, +40 MB a thread; 1080p about 100 MB)."""
-    return ((250 + 40 * threads) if height > 1440 else (100 + 15 * threads)) * 1024 * 1024
+    """Bytes ffmpeg needs to play a file (or a sample) on this many threads.
+    Measured 12-11 on ffmpeg 8.1 under a 1 GB limit, worst of three 4K HEVC files (Dolby Vision HDR10+):
+    1 thread 204 MB, 2 threads 233 MB, 4 threads 311 MB; earlier ffmpeg 7: 245 MB on 1, 349 MB on 4. 1080p about 100 MB."""
+    return ((220 + 30 * threads) if height > 1440 else (100 + 15 * threads)) * 1024 * 1024
 
 def _quick_sample(path, at, threads=2):
     """Decode QUICK_SECS seconds from `at`: (seconds that played, counted error lines).
@@ -4964,7 +4973,7 @@ def deep_advice():
     mins_hd = max(0.0, (st.get("min") or 0) - (st.get("min_4k") or 0)); mins_4k = st.get("min_4k") or 0
     hours = (mins_hd * rate_hd + mins_4k * rate_4k) / 3600.0
     win = (int(c["end"]) - int(c["start"])) % 24 or 24
-    need4k = (250 + 40 * threads) * 1048576
+    need4k = _quick_need(2160, 1)   # the deep check drops to 1 thread when memory is short
     k4_ok = free is None or free >= need4k or not mins_4k
     rot_safe = fs in ("zfs", "btrfs")
     tdarr_on = bool(td and td.get("thorough"))
@@ -7202,6 +7211,24 @@ def _qbit_info(op, h):
     try: return (json.loads(op.open(S["qbit"]["url"] + "/api/v2/torrents/info?hashes=" + h.lower(), timeout=20).read() or b"[]") or [None])[0]
     except Exception: return None
 
+_QB_OP = {}
+def _torrent_added(r):
+    """When the download was added. Radarr/Sonarr leave "added" empty for downloads they didn't grab themselves
+    (added to the client by hand in their category), so ask the torrent client instead. None when nobody knows."""
+    if r.get("added"): return r["added"]
+    h = (r.get("downloadId") or "").lower()
+    if not h: return None
+    try:
+        if "transmission" in (r.get("downloadClient") or "").lower() and S.get("transmission", {}).get("url"):
+            ts = ((_tr_rpc("torrent-get", {"ids": [h], "fields": ["addedDate"]}) or {}).get("torrents") or [{}])[0].get("addedDate")
+        elif S.get("qbit", {}).get("url"):
+            if "op" not in _QB_OP or time.time() - _QB_OP.get("at", 0) > 600: _QB_OP.update(op=_qbit() or None, at=time.time())
+            ts = (_qbit_info(_QB_OP["op"], h) or {}).get("added_on") if _QB_OP["op"] else None
+        else: ts = None
+        return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts and ts > 0 else None
+    except Exception as e:
+        log("couldn't read when %s was added: %r" % (h, e)); return None
+
 def _night_passed(added):
     """True once a whole download window has passed since the item was added (or 24 h with no window set)."""
     try: t = datetime.fromisoformat(str(added).replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
@@ -7214,6 +7241,24 @@ def _q_msgs(r):
     m = [x for sm in r.get("statusMessages") or [] for x in sm.get("messages") or []]
     if r.get("errorMessage"): m.append(r["errorMessage"])
     return "; ".join(dict.fromkeys(m))[:300]
+
+_NOT_GRABBED = re.compile(r"wasn'?t grabbed by \w+", re.I)
+def _stuck_extra(msg, why, app):
+    """v0.4.11 (K3): the arr's own queue message for a stuck card, minus what the card already says.
+    Drops help links, lines the reason above already covers, and turns "wasn't grabbed by Radarr, skipping
+    automatic download handling" into plain words."""
+    out, seen, low = [], set(), (why or "").lower()
+    for part in (msg or "").split(";"):
+        t = _sab_msg(part).strip()
+        if not t: continue
+        if _NOT_GRABBED.search(t):
+            t = "%s didn't grab this download itself, so it won't clean it up or look for another copy by itself" % app
+        else:
+            t = re.sub(r"^download (has )?failed\s*[-:]?\s*", "", t, flags=re.I).strip() or t
+            if t.lower().rstrip(".") in low: continue
+        if t.lower() in seen: continue
+        seen.add(t.lower()); out.append(t[0].upper() + t[1:])
+    return " ".join(x.rstrip(".") + "." for x in out)
 
 def _q_label(r):
     ep = r.get("episode")
@@ -7285,7 +7330,7 @@ def queue_cards():
                 kind = "blocked"
             elif known and (state == "failedPending" or status in ("failed", "warning") and "fail" in msgs.lower()):
                 kind = "stalled"
-            elif known and r.get("protocol") == "torrent" and state == "downloading" and (size == 0 or left >= size) and _night_passed(r.get("added")):
+            elif known and r.get("protocol") == "torrent" and state == "downloading" and (size == 0 or left >= size) and _night_passed(_torrent_added(r)):
                 kind = "stalled"
             elif not known and status == "completed":
                 if r.get("protocol") == "torrent" and r.get("downloadId"):
@@ -7351,7 +7396,7 @@ def queue_cards():
                     except Exception as e: log("qbit login failed: %r" % e); qop = False
                 why, rean = dl_reason(items[0], qop or None)
                 if why: items[0]["why"] = why
-                text = why + (" " if why else "") + ((("Still at 0%% after %s, so probably nobody is sharing it. " % ("a night's download window" if NIGHT_END_HOUR is not None else "a whole day")) if items[0]["left"] >= items[0]["size"] and not why else "") + (items[0]["msg"] or ""))
+                text = why + (" " if why else "") + ((("Still at 0%% after %s, so probably nobody is sharing it. " % ("a night's download window" if NIGHT_END_HOUR is not None else "a whole day")) if items[0]["left"] >= items[0]["size"] and not why else "") + _stuck_extra(items[0]["msg"], why, a["name"]))
                 note = "Remove & try another removes it, blocklists that release and searches for a different one (it downloads " + dl_when() + ")."
                 fixes = ["retry"]
                 if rean and all(x.get("protocol") == "torrent" for x in items) and ((S.get("qbit") or {}).get("url") or (S.get("transmission") or {}).get("url")):
@@ -7485,7 +7530,8 @@ def incomplete_cards():
 
 def _sab_msg(m):
     """v0.4.9: SABnzbd adds its help link ('... - https://sabnzbd.org/not-complete'): keep only the words."""
-    return re.sub(r"\s*[-\u2013]?\s*https?://\S+", "", m or "").strip().rstrip(".")
+    t = re.sub(r"\s*[-\u2013]?\s*https?://\S+", "", m or "").strip().rstrip(".")
+    return re.sub(r"^download (has )?failed\s*[-:\u2013]\s*", "", t, flags=re.I).strip() or t   # v0.4.11: "couldn't finish it: Download failed - X" → "...: X"
 
 def _inc_text(n, roots, size):
     return ("%s in %s that no download client is working on and nothing has touched for at least %d days, taking %s. "
@@ -7722,7 +7768,8 @@ def queue_fix(issue_id, how, only=None):
             probs.append("%s: %s" % (it["ep"] or it["title"][:50], e))
     n = len(d["items"])
     verb = {"import": "Imported", "retry": "Removed and searching again for", "remove": "Moved to the trash:",
-            "delete": "Deleted (to the trash, not blocklisted)", "unqueue": "Took out of the queue (left seeding)"}[how]
+            "delete": "Deleted (to the trash, not blocklisted)", "unqueue": "Took out of the queue (left seeding)",
+            "reannounce": "Asked every tracker again for"}[how]
     note = "%s %d of %d%s." % (verb, okn, n, (". Not done: " + "; ".join(probs)) if probs else "")
     kept = sum(1 for it in d["items"] if it.get("_kept"))
     if how == "delete" and kept: note += " %d private/protected torrent%s only taken out of the queue (still seeding)." % (kept, "" if kept == 1 else "s")
@@ -7731,7 +7778,7 @@ def queue_fix(issue_id, how, only=None):
     with db() as c:
         c.execute("INSERT INTO done (issue_id, title, library, kept, moved, trash_ids, links, at, status, note, chk) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                   (issue_id, row["title"], row["library"], "", "[]", "[]", row["links"], now_iso(), st, note, "queue"))
-        if okn == n: c.execute("DELETE FROM issues WHERE id=?", (issue_id,))
+        if okn == n and how != "reannounce": c.execute("DELETE FROM issues WHERE id=?", (issue_id,))   # still stuck until it moves: keep the card
     event("queue", "%s: %s" % (row["title"], note))
     return {"ok": okn > 0, "error": "; ".join(probs) if not okn else ""}
 
