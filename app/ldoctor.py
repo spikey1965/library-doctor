@@ -44,7 +44,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.11"
+APP_VERSION = "0.4.12"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -493,7 +493,7 @@ LEARN_CHK = {"dupes", "meta", "health", "quality"}                 # never: miss
 LEARN_LABELS = {
     ("quality", "hog"): "Big files", ("quality", "odd"): "Episodes in lower quality than the rest of their season",
     ("quality", "remux"): "Remux files (large untouched copies)", ("quality", "mixedalbum"): "Albums with mixed quality",
-    ("quality", "group"): "Release group cards",
+    ("quality", "group"): "Release group cards", ("quality", "oldcodec"): "Old video formats",
     ("health", "corrupt", "tdarr"): "Tdarr warnings (not confirmed damaged)", ("health", "corrupt", "quick"): "\"Some errors\" from the quick test",
     ("health", "corrupt", "deep"): "\"Some errors\" from the deep check", ("health", "lang"): "Audio in another language",
     ("health", "track"): "Music tracks with errors",
@@ -5712,7 +5712,7 @@ def quality_scan(sections, movies, series, trashed):
     for r in rows:
         if r["hrs"] > 0.2: usual.setdefault((r["sec"]["key"], r["res"]), []).append(r["size"] / 1e9 / r["hrs"])
     usual = {k: sorted(v)[len(v) // 2] for k, v in usual.items()}
-    seasons, hog_shows = {}, {}
+    seasons, hog_shows, old_shows = {}, {}, {}
     for r in rows:
         sec, m, md, kind = r["sec"], r["m"], r["md"], r["kind"]
         lib = sec["title"]
@@ -5745,18 +5745,48 @@ def quality_scan(sections, movies, series, trashed):
         if len(r["parts"]) == 1 and (cont in REMUX_CONTAINERS or vc in OLD_CODECS):
             remux = cont in REMUX_CONTAINERS and vc in MODERN_CODECS
             ext = os.path.splitext(f0)[1].lower() or "." + cont
-            out.append(dict(id=iid("quality", "old", lib, f0), chk="quality", sev="att", title=title, library=lib,
-                            detail={"kind": "remux" if remux else "oldcodec", "path": f0, "size": r["size"], "section": sec["key"], "ref": ref,
-                                    "refs": [{"arr": ref["arr"], "kind": "movie" if ref["kind"] == "movie" else "series", "id": ref["id"]}] if ref else [],
-                                    "tdarr_paths": [f0] if (not remux and tdarr_lib_for(f0)) else [],
-                                    "fixes": ["remux"] if remux else ((["tdarr"] if tdarr_lib_for(f0) else []) + (["search"] if ref else [])),
-                                    "text": ("A %s file. The video inside is fine (%s), but some players can't use the %s box, so Plex has to convert it while you watch." % (ext, vc.upper(), ext))
-                                            if remux else ("Old %s video in a %s file, so most players need Plex to convert it while you watch." % (vc.upper() or "?", ext)),
-                                    "note": "Convert to MKV copies the same video and sound into an .mkv: nothing is re-encoded, it takes seconds, and the old file goes to the trash." if remux
-                                            else "Search for a better copy asks %s to look for one. It only downloads it if it's an upgrade for your quality profile." % (ref["arr"] if ref else "Radarr/Sonarr")},
-                            links=links))
+            if kind == "show" and not remux:            # v0.4.12 (#6): TV episodes in an old format -> one card per show, below
+                old_shows.setdefault((sec["key"], m.get("grandparentRatingKey")), []).append((r, vc, ext, f0, alinks, ref, iid("quality", "old", lib, f0)))
+            else:
+              out.append(dict(id=iid("quality", "old", lib, f0), chk="quality", sev="att", title=title, library=lib,
+                              detail={"kind": "remux" if remux else "oldcodec", "path": f0, "size": r["size"], "section": sec["key"], "ref": ref,
+                                      "refs": [{"arr": ref["arr"], "kind": "movie" if ref["kind"] == "movie" else "series", "id": ref["id"]}] if ref else [],
+                                      "tdarr_paths": [f0] if (not remux and tdarr_lib_for(f0)) else [],
+                                      "fixes": ["remux"] if remux else ((["tdarr"] if tdarr_lib_for(f0) else []) + (["search"] if ref else [])),
+                                      "text": ("A %s file. The video inside is fine (%s), but some players can't use the %s box, so Plex has to convert it while you watch." % (ext, vc.upper(), ext))
+                                              if remux else ("Old %s video in a %s file, so most players need Plex to convert it while you watch." % (vc.upper() or "?", ext)),
+                                      "note": "Convert to MKV copies the same video and sound into an .mkv: nothing is re-encoded, it takes seconds, and the old file goes to the trash." if remux
+                                              else "Search for a better copy asks %s to look for one. It only downloads it if it's an upgrade for your quality profile." % (ref["arr"] if ref else "Radarr/Sonarr")},
+                              links=links))
         if kind == "show":
             seasons.setdefault((sec["key"], m.get("grandparentRatingKey")), {}).setdefault(int(m.get("parentIndex") or 0), []).append(r)
+    if old_shows:                                        # v0.4.12 (#6): episodes you ignored one by one (before 0.4.12) stay hidden
+        with db() as c:
+            ign = {x["id"] for x in c.execute("SELECT id FROM ignored")}
+    for (sk, srk), es in old_shows.items():               # TV episodes in an old video format: one card per show
+        es = [e for e in es if e[6] not in ign]
+        if not es: continue
+        es.sort(key=lambda e: (int(e[0]["m"].get("parentIndex") or 0), int(e[0]["m"].get("index") or 0)))
+        r0, _, _, _, alinks, ref = es[0][:6]; sec, sh = r0["sec"], r0["show"] or {}
+        name = sh.get("title") or r0["m"].get("grandparentTitle") or "?"
+        se = lambda e: "S%02dE%02d" % (int(e[0]["m"].get("parentIndex") or 0), int(e[0]["m"].get("index") or 0))
+        n, size = len(es), sum(e[0]["size"] for e in es)
+        codecs = sorted({e[1].upper() or "?" for e in es}); exts = sorted({e[2] for e in es})
+        tdp = [e[3] for e in es if tdarr_lib_for(e[3])]
+        if ref: ref = dict(ref, eps=[[int(e[0]["m"].get("parentIndex") or 0), int(e[0]["m"].get("index") or 0)] for e in es])
+        one = n == 1
+        out.append(dict(id=iid("quality", "oldshow", sec["title"], srk), chk="quality", sev="att", title="%s %s" % (name, se(es[0])) if one else name, library=sec["title"],
+                        detail={"kind": "oldcodec", "path": es[0][3] if one else "", "size": size, "section": sec["key"], "ref": ref, "count": n,
+                                "refs": [{"arr": ref["arr"], "kind": "series", "id": ref["id"]}] if ref else [], "tdarr_paths": tdp,
+                                "eps": None if one else [{"se": se(e), "res": "%s · %s · %s" % (e[1].upper() or "?", e[2], human(e[0]["size"]))} for e in es],
+                                "fixes": (["tdarr"] if tdp else []) + (["search"] if ref else []),
+                                "text": ("Old %s video in a %s file, so most players need Plex to convert it while you watch." % (codecs[0], exts[0])) if one else
+                                        "%d episodes (%s) are old %s video in %s files, so most players need Plex to convert them while you watch." % (
+                                            n, human(size), "/".join(codecs), "/".join(exts)),
+                                "note": ("Search for a better copy asks %s to look for one. It only downloads it if it's an upgrade for your quality profile." if one else
+                                         "Search for better copies asks %s to look for each one. It only downloads one if it's an upgrade for your quality profile. "
+                                         "If there's nothing better for this show, Ignore hides all of them at once.") % (ref["arr"] if ref else "Sonarr")},
+                        links=[plex_link(srk)] + alinks))
     for (sk, srk), hs in hog_shows.items():                 # TV space hogs: one card per show
         r0, _, u0, _, alinks, ref = hs[0]; sec, sh = r0["sec"], r0["show"] or {}
         extra, size = sum(h[3] for h in hs), sum(h[0]["size"] for h in hs)

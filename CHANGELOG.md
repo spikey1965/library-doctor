@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.12 (beta)
+
+- **Old video formats: one card per TV show.** Episodes in an old format (MPEG-4, XviD, DivX and so on) used to get a card each, so a show with 200 old `.avi` episodes meant 200 Ignores. Now each show gets one card that lists its episodes: **Ignore** hides the whole show, **Search for better copies** asks Sonarr for every episode on it, and **Convert all with Tdarr** sends them all. Episodes you already ignored one by one stay hidden. Films still get a card each. Thanks to @Gitoffomalawn ([#6](https://github.com/spikey1965/library-doctor/issues/6)).
+- After a few Ignores of these cards, Library Doctor's offer to hide the rest is now called "Old video formats" (it used to say "Quality cards").
+- Tests: `tests/test_0412.py`.
+
 ## 0.4.11 (beta)
 
 - **Licence:** from this release Library Doctor is licensed under AGPL-3.0-or-later. Up to and including 0.4.10 it was released under the MIT licence, and those versions stay MIT.

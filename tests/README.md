@@ -26,3 +26,5 @@ Set `-e TP=<port>` on every `docker exec` to the throwaway container's port: wit
   `docker exec -i -e LD_CONFIG=/tmp/c49 ld sh -c "mkdir -p /tmp/c49; python3 -" < tests/test_049.py`
 - `test_0410.py`: unwatched card notes when Tracearr isn't connected to this media server; child schedule wording. No network.
   `docker exec -i -e LD_CONFIG=/tmp/c410 ld sh -c "mkdir -p /tmp/c410; python3 -" < tests/test_0410.py`
+- `test_0412.py`: TV episodes in an old video format make one card per show (films stay one each), earlier per-episode Ignores still hide them, Search asks for every episode, learn label "Old video formats" (no network).
+  `docker exec -i -e LD_CONFIG=/tmp/c412 ld sh -c "mkdir -p /tmp/c412; python3 -" < tests/test_0412.py`
