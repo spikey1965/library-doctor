@@ -29,6 +29,7 @@ Standard library only.
 import calendar
 import base64, errno, hashlib, hmac, json, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 import http.cookiejar as _cookiejar
 import xml.etree.ElementTree as _ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,7 +45,7 @@ _build_opener = urllib.request.build_opener
 urllib.request.build_opener = lambda *h: _build_opener(_WebOnly, *h)   # urlopen(context=...) builds its opener through this too
 urllib.request.install_opener(urllib.request.build_opener())
 
-APP_VERSION = "0.4.12"
+APP_VERSION = "0.4.13"
 CONFIG_DIR = os.environ.get("LD_CONFIG", "/config")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(CONFIG_DIR, "ldoctor.db")
@@ -835,6 +836,61 @@ def jf_request(p, method, path, params, headers, timeout, raw):
 def plex(path, **params):
     return map_in(ms_request("GET", path, params)["MediaContainer"], S["plex"])
 
+# 0.4.13: libraries you told Library Doctor not to check (e.g. streamed films and series that aren't on its disk). Kept per media server.
+def skipped_libs():
+    v = kv_get("skip_libs") or []
+    return [x for x in v if isinstance(x, dict) and str(x.get("key") or "")]
+
+def skipped_roots():
+    return [p.rstrip("/") for x in skipped_libs() for p in (x.get("paths") or []) if isinstance(p, str) and p.startswith("/")]
+
+def _under(p, roots): return any(p == r or p.startswith(r + "/") for r in roots)
+
+def libmount_card(sec, locs):
+    sn, lib = ms_name(), (sec.get("title") or "").strip()
+    return dict(id=iid("missing", "libmount", str(sec["key"])), chk="missing", sev="att", title="%s: files not found" % lib, library=sec.get("title") or lib,
+                detail={"kind": "libmount", "path": locs[0],
+                        "text": "%s keeps “%s” in %s, and Library Doctor can't see that folder, so it didn't check this library." % (sn, lib, " and ".join(locs)),
+                        "note": "To have it checked, mount that folder in Library Doctor's container, or add a folder mapping for %s in Settings (Folder check). "
+                                "If Library Doctor shouldn't read it, for example films and series streamed from somewhere else, press Don't check this library. "
+                                "It's then left out of every check until you press Check again." % sn,
+                        "ref": {"section": str(sec["key"]), "title": lib, "paths": locs}, "fixes": ["skiplib"]},
+                links=[])
+
+def split_sections(sections):
+    """0.4.13: leave out the libraries you chose not to check, and give each library whose folders Library Doctor can't see
+    (e.g. streamed films mounted only in the media server) one card instead of a card per file. Returns (sections to check, cards)."""
+    skip = {str(x["key"]) for x in skipped_libs()}
+    off = [d["title"] for d in sections if str(d.get("key")) in skip]
+    if off: log("not checked (you chose this): %s" % ", ".join(off))
+    keep, cards = [], []
+    for d in sections:
+        if str(d.get("key")) in skip: continue
+        locs = [l["path"].rstrip("/") for l in d.get("Location", []) if l.get("path")]
+        if locs and not any(os.path.isdir(l) for l in locs):
+            cards.append(libmount_card(d, locs)); log("can't see %s's folder (%s): one card, library not checked" % (d["title"], ", ".join(locs)))
+        else: keep.append(d)
+    return keep, cards
+
+def libskip_fix(row, d):
+    ref = d.get("ref") or {}
+    key, title = str(ref.get("section") or ""), ref.get("title") or row["library"]
+    if not key: return {"ok": False, "error": "That card doesn't say which library it is; scan again."}
+    cur = [x for x in skipped_libs() if str(x["key"]) != key]
+    cur.append({"key": key, "title": title, "paths": [p for p in ref.get("paths") or [] if isinstance(p, str)], "at": now_iso()})
+    kv_set("skip_libs", cur)
+    with db() as c: c.execute("DELETE FROM issues WHERE id=?", (row["id"],))
+    event("missing", "%s: not checked any more (you chose this)." % title)
+    return {"ok": True, "text": "Library Doctor won't check “%s” any more. To check it again, press Check again next to it at the top of the page." % title}
+
+def lib_unskip(key):
+    key = str(key or "")
+    cur = skipped_libs(); hit = [x for x in cur if str(x["key"]) == key]
+    if not hit: return {"ok": False, "error": "That library is already being checked."}
+    kv_set("skip_libs", [x for x in cur if str(x["key"]) != key])
+    event("missing", "%s: checked again from the next scan." % hit[0].get("title", key))
+    return {"ok": True, "text": "“%s” is checked again from the next scan." % hit[0].get("title", key)}
+
 _PLEX_AUTO_BK = {"at": 0, "v": None}
 
 def plex_auto_backup():
@@ -1431,6 +1487,7 @@ def scan():
         sections = [d for d in plex("/library/sections").get("Directory", []) if d.get("type") in ("movie", "show")]
         try: kv_set("ms_roots", sorted({l["path"].rstrip("/") for d in sections for l in d.get("Location", []) if l.get("path")}))   # v0.4.0
         except Exception as e: log("library folders not saved: %r" % e)
+        sections, lm = split_sections(sections); issues += lm                  # 0.4.13
         libstat = {}                                           # v0.1.9 Analysis: size, resolution and codec per library
         for si, sec in enumerate(sections):
             lib, kind = sec["title"], sec["type"]
@@ -3479,6 +3536,7 @@ def plex_music_scan(trashed):
     out, sn = [], ms_name()
     try: secs = [d for d in plex("/library/sections").get("Directory", []) if d.get("type") == "artist"]
     except Exception as e: log("plex music sections failed: %r" % e); return []
+    skip = {str(x["key"]) for x in skipped_libs()}; secs = [d for d in secs if str(d.get("key")) not in skip]   # 0.4.13
     for sec in secs:
         lib, key = sec["title"], sec["key"]
         STATE["step"] = "Checking music in " + lib
@@ -3568,6 +3626,7 @@ def gaps_fix(issue_id):
     d = json.loads(row["detail"])
     if d.get("kind") in ("albumgaps", "lidarrmissing"): return lidarr_fix(row, d)      # v0.3 Lidarr
     if d.get("kind") == "msmissing": return ms_missing_fix(row, d)
+    if d.get("kind") == "libmount": return libskip_fix(row, d)                 # 0.4.13
     if d.get("kind") != "gaps": return {"ok": False, "error": "Nothing to search here."}
     a = arr_by_name(d["ref"]["arr"]); sid = int(d["ref"]["series"]); n = 0
     why = arr_cannot_grab(a)
@@ -4684,7 +4743,9 @@ def quick_crawl_list():
         known = {r["path"]: (r["size"], r["mtime"] or 0) for r in d.execute("SELECT path, size, mtime FROM quick")}
         known.update({r["path"]: (r["size"], r["mtime"] or 0) for r in d.execute("SELECT path, size, mtime FROM deep WHERE status != 'skip'")})
     todo, total, done = [], 0, 0
+    sk = skipped_roots()                                                       # 0.4.13
     for p in _deep_videos(MEDIA_ROOT):
+        if sk and _under(p, sk): continue
         try: st = os.stat(p)
         except OSError: continue
         total += 1
@@ -4757,7 +4818,9 @@ def deep_crawl_list(c):
     months = int(c.get("recheck") or 0)
     cutoff = (datetime.now() - timedelta(days=30 * months)).isoformat(timespec="seconds") if months else ""
     todo, total, done = [], 0, 0
+    sk = skipped_roots()                                                       # 0.4.13
     for p in _deep_videos(MEDIA_ROOT):
+        if sk and _under(p, sk): continue
         try: st = os.stat(p)
         except OSError: continue
         total += 1
@@ -6251,6 +6314,77 @@ def smaller_search(issue_id):
     if not out:
         return {"ok": True, "results": [], "cur": cur, "msg": "%s found no release at the same resolution that's at least 25%% smaller and within your size limit. Try again in a few weeks." % a["name"]}
     return {"ok": True, "results": out, "cur": cur, "arr": a["name"]}
+
+# 0.4.13: copies Sonarr skipped only because it couldn't read the quality from the release name
+ODD_CACHE = {}
+ODD_MAX_EPS = 6
+_ODD_REJECT = re.compile(r"^unknown is not wanted in profile", re.I)
+_ODD_RES = re.compile(r"(?<![0-9])(2160|1080|720|576|480)p?(?=[^0-9]|$)", re.I)
+_ODD_SRC = [("WEB-DL", r"web[ ._-]?dl"), ("WEBRip", r"web[ ._-]?rip"), ("Bluray", r"blu[ ._-]?ray|bdrip|brrip"), ("HDTV", r"hdtv"), ("DVD", r"dvd[ ._-]?rip|dvd")]
+
+def odd_quality(title):
+    """What the release name says, read loosely: '1080p WEBRip'. None when there's no resolution in it."""
+    t = title or ""; m = _ODD_RES.search(t)
+    if not m: return None
+    src = next((n for n, rx in _ODD_SRC if re.search(rx, t, re.I)), "")
+    return ("%sp %s" % (m.group(1), src)).strip()
+
+def odd_pick(rel):
+    """Releases whose ONLY rejection is the unknown quality, with a resolution in the name. Others (language, size, blocklist…) stay out."""
+    out = []
+    for r in rel or []:
+        rej = [str(x) for x in (r.get("rejections") or [])]
+        if not rej or not all(_ODD_REJECT.search(x.strip()) for x in rej): continue
+        q = odd_quality(r.get("title"))
+        if not q or (r.get("size") or 0) < 50 * 2**20: continue
+        if r.get("protocol") == "torrent" and not (r.get("seeders") or 0): continue
+        out.append((r, q))
+    out.sort(key=lambda x: (x[0].get("protocol") != "usenet", -(x[0].get("seeders") or 0), -(x[0].get("size") or 0)))
+    return out
+
+def oddname_search(issue_id):
+    with db() as c:
+        row = c.execute("SELECT * FROM issues WHERE id=? AND chk='missing'", (issue_id,)).fetchone()
+    if not row: return {"ok": False, "error": "That card has gone; scan again."}
+    d = json.loads(row["detail"]); ref = d.get("ref") or {}
+    if d.get("kind") != "gaps": return {"ok": False, "error": "That only works on never-downloaded episodes."}
+    a = arr_by_name(ref.get("arr"))
+    if not a: return {"ok": False, "error": "Unknown Sonarr."}
+    eps = [(x["s"], n, i) for x in d.get("seasons") or [] for n, i in zip(x.get("eps") or [], x.get("ids") or [])]
+    more = max(0, len(eps) - ODD_MAX_EPS); eps = eps[:ODD_MAX_EPS]
+    def one(ep):
+        s, n, i = ep
+        try: return ep, _arr_long(a, "/release?episodeId=%d" % int(i)), None
+        except Exception as e: return ep, [], e
+    keep, out, errs = {}, [], 0
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for (s, n, i), rel, err in ex.map(one, eps):
+            if err: errs += 1; continue
+            for r, q in odd_pick(rel)[:2]:
+                k = hashlib.sha1(("%s|%s" % (r.get("indexerId"), r.get("guid"))).encode(), usedforsecurity=False).hexdigest()[:12]
+                keep[k] = dict(r, _ep=i, _se="S%02dE%02d" % (s, n))
+                out.append({"key": k, "se": "S%02dE%02d" % (s, n), "title": r.get("title", ""), "quality": q, "size": r.get("size") or 0,
+                            "protocol": r.get("protocol", ""), "indexer": r.get("indexer", ""), "age": _int_or_none(r.get("age")), "seeders": _int_or_none(r.get("seeders"))})
+    ODD_CACHE[issue_id] = {"t": time.time(), "rel": keep, "arr": a["name"], "done": []}
+    msg = ""
+    if not out: msg = "%s found nothing it skipped only because of the name. The usual Search for these is the way to go." % a["name"]
+    if more: msg += (" " if msg else "") + "Looked at the first %d episodes; %d more on this card." % (ODD_MAX_EPS, more)
+    if errs: msg += (" " if msg else "") + "%d search%s didn't answer." % (errs, "" if errs == 1 else "es")
+    return {"ok": True, "results": out, "arr": a["name"], "msg": msg.strip()}
+
+def oddname_grab(issue_id, key):
+    cache = ODD_CACHE.get(issue_id)
+    if not cache or time.time() - cache["t"] > 1800: return {"ok": False, "error": "The search results are too old. Search again."}
+    r = cache["rel"].get(str(key))
+    if not r: return {"ok": False, "error": "That release isn't in the last search. Search again."}
+    if key in cache["done"]: return {"ok": False, "error": "Already asked for that one."}
+    a = arr_by_name(cache["arr"])
+    try: arr(a, "/release", {"guid": r["guid"], "indexerId": r["indexerId"]}, "POST")
+    except Exception as e: return {"ok": False, "error": "%s couldn't grab it: %s" % (a["name"], e)}
+    cache["done"].append(key)
+    with db() as c: row = c.execute("SELECT title FROM issues WHERE id=?", (issue_id,)).fetchone()
+    event("missing", "%s %s: grabbed anyway in %s (%s); %s had skipped it because of how it's named." % (row["title"] if row else "?", r["_se"], a["name"], r.get("title"), a["name"]))
+    return {"ok": True, "text": "%s is downloading %s. It arrives %s; the card goes on the next scan once it's in." % (a["name"], r.get("title"), dl_when())}
 
 def smaller_grab(issue_id, key):
     cache = SMALLER_CACHE.get(issue_id)
@@ -8441,9 +8575,10 @@ def _samples(kind, e):
     """A few real paths exactly as the app reports them (no mapping applied)."""
     raw = dict(e, paths=[]); u = e["url"]; out = []
     if kind == "plex":
+        skip = {str(x["key"]) for x in skipped_libs()} if e is S.get("plex") else set()   # 0.4.13: libraries you chose not to check
         for sec in ms_request("GET", "/library/sections", timeout=20, server=e)["MediaContainer"].get("Directory", []):
             typ = {"movie": 1, "show": 4}.get(sec.get("type"))        # music left out on purpose: an unmounted music folder must never block a scan (it gets its own card)
-            if not typ: continue
+            if not typ or str(sec.get("key")) in skip: continue
             for m in ms_request("GET", "/library/sections/%s/all" % sec["key"], {"type": typ, "X-Plex-Container-Start": 0, "X-Plex-Container-Size": 4},
                                 timeout=30, server=e)["MediaContainer"].get("Metadata", []):
                 out += [pt["file"] for md in m.get("Media", []) for pt in md.get("Part", []) if pt.get("file")][:1]
@@ -8733,7 +8868,7 @@ SYNC_KINDS = ("notarr", "notsportarr", "gaps")
 def area_of(chk, kind):
     if chk == "unwatched": return None
     if chk in ("health", "virus"): return "integrity"
-    if chk == "missing": return "sync" if kind == "gaps" else "integrity"
+    if chk == "missing": return "sync" if kind in ("gaps", "libmount") else "integrity"
     if chk == "dupes": return "metadata" if kind == "mismatch" else "dupes"
     if chk == "quality": return "quality"
     if chk == "meta" and kind == "namingtags": return None          # v0.3.4: cosmetic tags only, not a gap
@@ -9039,7 +9174,7 @@ def state():
     except Exception as e: space = None; log("space forecast failed: %r" % e)
     return {"ms_kind": ms_kind(), "ms_name": ms_name(), "space": space, "language": pref_language(), "plex_backup_at": kv_get("plex_backup_at"), "plex_auto_backup": plex_auto_backup(), "plex_tidy_at": kv_get("plex_tidy_at"), "gotify": bool(notify_channels()), "notify": [k for k, _ in notify_channels()], "follow_days": FOLLOW_DAYS, "virus": virus, "deep": deep_status(), "running": STATE["running"], "step": STATE["step"], "progress": STATE["progress"], "issues": rows, "learned": learn_rules(), "scans": scans,
             "scan_hour": sched()[0], "scan_minute": sched()[1], "scan_days": sched()[2], "keep_days": KEEP_DAYS, "stats": stats(), "score": library_score(), "trash": trash, "bins": bins, "trash_days": TRASH_DAYS, "events": events, "done": done,
-            "child": IS_CHILD, "phone_app": PHONE_APP, "main_name": os.environ.get("LD_MAIN_LABEL", ""), "main_checks": ["virus", "subs", "queue", "apps"] if IS_CHILD else [],   # v0.4.0
+            "child": IS_CHILD, "skip_libs": skipped_libs(), "phone_app": PHONE_APP, "main_name": os.environ.get("LD_MAIN_LABEL", ""), "main_checks": ["virus", "subs", "queue", "apps"] if IS_CHILD else [],   # v0.4.0
             "configured": configured(), "has_arrs": has_arrs(), "has_lidarr": bool((S.get("lidarr") or {}).get("url")), "version": APP_VERSION, "split_mounts": split_mounts(), "media_root": MEDIA_ROOT, "security_blocked": security_info()["blocked"],
             "plex_settings": "%s/desktop/#!/settings/server/%s/manage/optimized" % ((S.get("plex") or {}).get("public", "https://app.plex.tv").rstrip("/"), (S.get("plex") or {}).get("machine", ""))}
 
@@ -9472,6 +9607,10 @@ class H(BaseHTTPRequestHandler):
                 res = [dict(virus_fix(str(i)[:32]), id=i) for i in ids if i][:300]
                 return self.send(200, {"ok": any(r.get("ok") for r in res), "started": sum(1 for r in res if r.get("ok")),
                                        "errors": [r["error"] for r in res if not r.get("ok")]})
+            if path == "/api/oddname/search":                                   # 0.4.13
+                return self.send(200, oddname_search(str(body.get("id", ""))[:32]))
+            if path == "/api/oddname/grab":
+                return self.send(200, oddname_grab(str(body.get("id", ""))[:32], str(body.get("key", ""))[:16]))
             if path == "/api/smaller/search":
                 return self.send(200, smaller_search(str(body.get("id", ""))[:32]))
             if path == "/api/smaller/grab":
@@ -9523,6 +9662,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             if path == "/api/gapsearch":
                 return self.send(200, gaps_fix(str(body.get("id", ""))[:32]))
+            if path == "/api/libcheck":                                         # 0.4.13: check a skipped library again
+                return self.send(200, lib_unskip(str(body.get("key", ""))[:40]))
             if path == "/api/plexsplit":
                 return self.send(200, plex_split(str(body.get("id", ""))[:32]))
             if path == "/api/fixdouble":

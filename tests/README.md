@@ -28,3 +28,5 @@ Set `-e TP=<port>` on every `docker exec` to the throwaway container's port: wit
   `docker exec -i -e LD_CONFIG=/tmp/c410 ld sh -c "mkdir -p /tmp/c410; python3 -" < tests/test_0410.py`
 - `test_0412.py`: TV episodes in an old video format make one card per show (films stay one each), earlier per-episode Ignores still hide them, Search asks for every episode, learn label "Old video formats" (no network).
   `docker exec -i -e LD_CONFIG=/tmp/c412 ld sh -c "mkdir -p /tmp/c412; python3 -" < tests/test_0412.py`
+- `test_0413.py`: a library whose folders Library Doctor can't see makes one card (not one per file) and is left out of the other checks; Don't check this library / Check again; skipped libraries' files are left out of the overnight playback tests; Find copies Sonarr skipped / Grab anyway: only releases rejected just for an unreadable quality, 6-episode limit, grab once, stale results refused (no network).
+  `docker exec -i -e LD_CONFIG=/tmp/c413 -e LD_MEDIA_ROOT=/tmp/m413 ld sh -c "mkdir -p /tmp/c413 /tmp/m413; python3 -" < tests/test_0413.py`

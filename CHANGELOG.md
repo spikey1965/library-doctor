@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.13 (beta)
+
+- **A library Library Doctor can't see makes one card, not hundreds.** If your media server has a library whose folder isn't in Library Doctor's container (for example films and series streamed from somewhere else and mounted only in Plex), every file in it used to show up as "Plex lists a file that isn't on the disk". Now that library gets one card, "VOD TV: files not found", and is left out of the other checks.
+- **Don't check this library:** that card has a button to leave the library out of every check for good (missing files, duplicates, file health, quality and the overnight playback tests). The libraries you left out are listed at the top of the page with **Check again** to switch them back on. Each media server keeps its own list. Settings → Folder check leaves them out too, so Plex no longer shows "only 20 of 29 found" because of them.
+- **Find copies Sonarr skipped.** Some uploaders write the quality without a dot (`1080pWEBRip`, `1080WEBRip`). Sonarr can't read that, calls it "Unknown" and turns the release down, so those episodes sit on its wanted list for ever. Never-downloaded cards now have a **Find copies Sonarr skipped** button. It asks Sonarr to search (up to 6 episodes per card, only when you press it) and lists only the releases turned down for that one reason, with the quality read from the name. Each one has **Grab anyway**, with a confirm. Releases turned down for anything else (language, size, blocklist) never show.
+- Tests: `tests/test_0413.py`.
+
 ## 0.4.12 (beta)
 
 - **Old video formats: one card per TV show.** Episodes in an old format (MPEG-4, XviD, DivX and so on) used to get a card each, so a show with 200 old `.avi` episodes meant 200 Ignores. Now each show gets one card that lists its episodes: **Ignore** hides the whole show, **Search for better copies** asks Sonarr for every episode on it, and **Convert all with Tdarr** sends them all. Episodes you already ignored one by one stay hidden. Films still get a card each. Thanks to @Gitoffomalawn ([#6](https://github.com/spikey1965/library-doctor/issues/6)).
